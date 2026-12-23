@@ -1,0 +1,921 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>МарсГрупп — рабочий стол менеджера</title>
+<style>
+  :root { font: 16px/1.48 system-ui, sans-serif; color: #1a2735; background: #f3f5f7; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(100% - 32px, 1210px); margin: 24px auto 40px; }
+  h1,h2,h3,p,dl,dd { margin: 0; overflow-wrap: anywhere; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.24rem; } h3 { font-size: 1rem; }
+  small,.muted { color: #4d5e6e; }
+  header,.bar,.actions,.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  header,.bar { justify-content: space-between; }
+  nav { margin: 14px 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  button,input,select,textarea { font: inherit; }
+  button { min-height: 42px; padding: 6px 12px; border: 1px solid #b6c2ce; border-radius: 5px; background: #fff; color: #1a2735; cursor: pointer; }
+  button:hover:not(:disabled) { background: #e9eff5; }
+  button.primary,button[aria-current="page"] { background: #244c74; border-color: #244c74; color: white; }
+  button.primary:hover:not(:disabled),button[aria-current="page"]:hover { background: #183b5d; }
+  button:disabled { opacity: .48; cursor: default; }
+  :focus-visible { outline: 3px solid #2d70b1; outline-offset: 2px; }
+  a { color: #244c74; }
+  input:not([type="checkbox"]),select,textarea { min-height: 40px; width: 100%; background: #fff; border: 1px solid #a9b7c4; border-radius: 4px; color: inherit; padding: 6px 9px; }
+  input[type="checkbox"] { inline-size: 18px; block-size: 18px; vertical-align: middle; }
+  label.field { display: grid; gap: 4px; min-width: 0; }
+  .filters { align-items: end; }
+  .filters .field { flex: 1 1 152px; }
+  .panel { background: #fff; border: 1px solid #d0d8e0; border-radius: 8px; padding: 14px; }
+  .stack { display: grid; gap: 12px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: 8px; }
+  .stat { padding: 10px; background: #edf2f6; border-radius: 5px; }
+  .stat dd { font-size: 1.3rem; font-weight: 650; }
+  .note { color: #294763; background: #e8f0f8; padding: 9px 12px; border-radius: 4px; margin-bottom: 10px; }
+  .note.error { color: #842a21; background: #fbecea; }
+  .red { color: #842a21; }
+  #important { position: sticky; top: 0; z-index: 1; background: #f3f5f7; margin-bottom: 12px; max-height: 36vh; overflow: auto; }
+  #important:empty { display: none; }
+  .alerts { display: grid; gap: 6px; }
+  .alert { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 5px; border-left: 4px solid; }
+  .alert.urgent { background: #fbecea; color: #842a21; border-color: #b33128; }
+  .alert.attention { background: #fff2dc; color: #684509; border-color: #a46d0f; }
+  .alert button { min-height: 36px; font-size: .85rem; }
+  @media (max-width: 500px) { .alert { grid-template-columns: 1fr; } }
+  .delivery { display: inline-block; border-radius: 4px; padding: 2px 7px; background: #e8f0f8; color: #294763; font-weight: 650; }
+  .delivery.courier { background: #fff2dc; color: #684509; }
+  .delivery-switch button[aria-pressed="true"] { background: #244c74; border-color: #244c74; color: white; }
+  .table-wrap { max-width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .91rem; text-align: left; }
+  th,td { padding: 8px; border-bottom: 1px solid #dde5ed; vertical-align: middle; }
+  th { background: #edf2f6; white-space: nowrap; }
+  td button { font-size: .85rem; }
+  td span,td small { display: block; }
+  .bike { width: 78px; height: auto; display: block; }
+  .code { font-size: .76rem; color: #354657; white-space: nowrap; margin-top: 2px; }
+  .barcode { width: 112px; display: block; height: 28px; }
+  #print-area { display: none; }
+  .simulation-launch { margin-top: 12px; }
+  .simulation-list { border-top: 1px solid #d0d8e0; padding-top: 12px; }
+  .simulation-row { display: grid; gap: 6px; padding: 8px 0; border-bottom: 1px solid #e5ebf0; }
+  .simulation-row:last-child { border-bottom: 0; padding-bottom: 0; }
+  dialog { width: min(720px,100% - 28px); max-height: calc(100% - 28px); border: 1px solid #acbac7; border-radius: 8px; padding: 16px; color: inherit; }
+  dialog::backdrop { background: #19233166; }
+  .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+  .choice { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; }
+  .choice input { flex: none; }
+  .sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  @media (max-width: 620px) { main { width: calc(100% - 20px); margin-top: 14px; } .form-grid { grid-template-columns: 1fr; } }
+  @media print {
+    @page { size: A4 landscape; margin: 13mm; }
+    :root { background: white; color: black; font-size: 11pt; }
+    body > :not(#print-area) { display: none !important; }
+    #print-area { display: grid; gap: 10px; }
+    #print-area .table-wrap { overflow: visible; }
+    #print-area table { table-layout: fixed; font-size: 9pt; }
+    #print-area th,#print-area td { padding: 4px; white-space: normal; overflow-wrap: anywhere; }
+    #print-area th:nth-child(1) { width: 15%; }
+    #print-area th:nth-child(2) { width: 10%; }
+    #print-area th:nth-child(3) { width: 10%; }
+    #print-area th:nth-child(4) { width: 12%; }
+    #print-area th:nth-child(5) { width: 17%; }
+    #print-area th:nth-child(6) { width: 17%; }
+    #print-area th:nth-child(7) { width: 11%; }
+    #print-area th:nth-child(8) { width: 8%; }
+    #print-area .bike { max-width: 100%; }
+    tr { break-inside: avoid; }
+    .barcode { width: 34mm; max-width: 100%; height: 9mm; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>МарсГрупп · Рабочий стол менеджера</h1><small>Демонстрация · Заказы маркетплейсов</small></div>
+    <button type="button" data-action="reset">Начать показ заново</button>
+  </header>
+  <nav aria-label="Разделы рабочего стола"></nav>
+  <section id="important" aria-label="Важные уведомления на всех страницах" aria-live="polite"></section>
+  <div id="notice" role="status"></div>
+  <section id="view" aria-label="Текущий раздел"></section>
+  <button class="simulation-launch" type="button" data-action="open-simulation" aria-haspopup="dialog">Имитация событий</button>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<dialog id="simulation" aria-labelledby="sim-title">
+  <div class="stack">
+    <div class="bar"><h2 id="sim-title">Имитация событий</h2><form method="dialog"><button>Закрыть</button></form></div>
+    <div id="sim-notice" role="status"></div>
+    <div id="sim-content" class="stack"></div>
+  </div>
+</dialog>
+<div id="print-area"></div>
+<script>
+"use strict";
+const catalogue = [
+  { id:"576454", ozonArticle:"111111", oneArticle:"222222", ozonName:"pituso роскошь детства", oneName:"Питуссо Роскошь Детства", color:"#2b6280", category:"Велосипеды", barcode:"2050000111111", gtin:"02050000111111" },
+  { id:"31055", ozonArticle:"111112", oneArticle:"222223", ozonName:"kid mag", oneName:"Кид Маг", color:"#3f725d", category:"Велосипеды", barcode:"2050000111128", gtin:"02050000111128" },
+  { id:"50137", ozonArticle:"111113", oneArticle:"222224", ozonName:"maxi cosi", oneName:"Макси Кози", color:"#a05a42", category:"Детские велосипеды", barcode:"2050000111135", gtin:"02050000111135" },
+];
+const storageKey = "marsgrupp-manager-demo-v1";
+const workspaceLock = storageKey+"-workspace";
+const accessKey = "marsgrupp-demo-tsd-access-v1";
+const platforms = ["Ozon","WB","Яндекс Маркет"];
+const deliveryTypes = ["FBS","realFBS"];
+const tabs = { summary:"Сводка", orders:"Заказы", lists:"Сборочные листы", issues:"Исключения", settings:"Настройки" };
+const rowStates = { assigned:"Ожидает сборки", working:"В работе", deferred:"Отложено", done:"Собрано", returned:"Возвращено со склада", canceled:"Отменено маркетплейсом", withdrawn:"Снято с листа" };
+const scanSteps = { product:"Строка отсканирована · ожидается штрихкод товара", mark:"Товар проверен · ожидается Data Matrix",
+  verify:"Маркировка ожидает проверки", confirmed:"Data Matrix проверен · ожидается завершение",
+  reconcile:"Проверяется результат отправки" };
+const required = [
+  ["photo","Изображение товара"],["ozonArticle","Артикул маркетплейса"],["oneArticle","Артикул 1С"],
+  ["ozonName","Наименование маркетплейс"],["oneName","Название 1С"],["deadline","Срок отгрузки"],
+  ["platform","Площадка"],["account","Кабинет"],["posting","Номер отправления"],["entity","Юрлицо продавца"],
+  ["barcode","Товарный штрихкод"],["gtin","GTIN"],
+];
+const formFields = [...required.slice(1), ["variant","Вариант или цвет"]];
+const view = document.getElementById("view");
+const notice = document.getElementById("notice");
+const important = document.getElementById("important");
+const nav = document.querySelector("nav");
+const dialog = document.getElementById("dialog");
+const simulation = document.getElementById("simulation");
+const simNotice = document.getElementById("sim-notice");
+const sim = document.getElementById("sim-content");
+const printArea = document.getElementById("print-area");
+
+function defaultAccounts() {
+  return platforms.flatMap((platform,index)=>["А","Б"].map((letter,number)=>({
+    id:"demo-"+index+"-"+number, platform, name:"Тестовый кабинет "+letter, apiKey:"",
+  })));
+}
+
+function today() {
+  const date = new Date();
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,"0"), String(date.getDate()).padStart(2,"0")].join("-");
+}
+function fresh() {
+  const date = today();
+  return {
+    runId:crypto.randomUUID(),
+    orders: catalogue.map((product,index) => ({
+      ...product, posting:String(1701+index), photo:true, platform:index === 1 ? "WB" : "Ozon",
+      delivery:index === 2 ? "realFBS" : "FBS",
+      account:index === 1 ? "Тестовый кабинет Б" : "Тестовый кабинет А",
+      entity:index === 1 ? "ООО «Пример Б»" : "ООО «Пример А»",
+      deadline:date, variant:index === 0 ? "Синий" : "", arrived:index < 2, returned:"",
+      canceled:false, approved:false, requested:false,
+    })),
+    accounts:defaultAccounts(), lists:[], journal:[], feed:[], nextNumber:17,
+    connection:{ online:true, synced:new Date().toISOString(), pending:false },
+  };
+}
+function restoreModel(model) {
+  model.runId ??= "legacy";
+  model.accounts ??= defaultAccounts();
+  const outage = model.feed.findLast(item=>item.text.startsWith("Импорт маркетплейсов прерван."));
+  if (outage) outage.kind = "import-offline";
+  for (const list of model.lists) {
+    list.delivery ??= "FBS";
+    for (const row of list.rows) row.snapshot.delivery ??= list.delivery;
+  }
+  for (const order of model.orders) {
+    if (!order.delivery && order.id === "50137" && !order.arrived) {
+      order.delivery = "realFBS";
+      order.platform = "Ozon";
+    }
+    order.delivery ??= "FBS";
+  }
+  return model;
+}
+let state;
+try {
+  const saved=JSON.parse(localStorage.getItem(storageKey));
+  const needsWorkspace=!saved?.runId;
+  state=restoreModel(saved || fresh());
+  if (needsWorkspace) localStorage.setItem(storageKey,JSON.stringify(state));
+}
+catch { state = fresh(); }
+let tab = "summary";
+let drill = null;
+let issueTab = "invalid";
+let selection = new Map();
+function defaultFilters() { return { date:today(), platform:"", account:"", category:"", delivery:"FBS" }; }
+let filters = defaultFilters();
+
+function save(next) {
+  try { localStorage.setItem(storageKey,JSON.stringify(next)); }
+  catch { show("Хранилище браузера недоступно. Действие не сохранено.",true); return false; }
+  state = next;
+  return true;
+}
+function show(text,error = false) {
+  for (const area of [notice,simNotice]) {
+    area.className = text ? "note" + (error ? " error" : "") : "";
+    area.textContent = text || "";
+  }
+}
+function readCurrent() {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return state;
+    return restoreModel(JSON.parse(raw));
+  } catch { return state; }
+}
+function withWorkspace(work) {
+  return navigator.locks ? navigator.locks.request(workspaceLock,work) : work();
+}
+function change(action, mutate, options = {}) {
+  return withWorkspace(()=>applyChange(action,mutate,options));
+}
+function applyChange(action, mutate, options) {
+  state = readCurrent();
+  const next = structuredClone(state);
+  const order = options.id ? findOrder(next,options.id) : null;
+  const before = order ? status(state,findOrder(state,order.id)) : options.before || "";
+  const result = mutate(next,order) || {};
+  const after = order ? status(next,order) : result.after || "";
+  next.journal.push({
+    time:new Date().toISOString(),who:options.who || "Менеджер",action,
+    id:order?.id || null,posting:order?.posting || null,list:result.list || options.list || null,
+    listRefs:result.listRefs || [],rows:result.rows || null,box:options.who === "ТСД · стол 1" && order ? "1" : null,
+    before,after,detail:result.text || "",error:result.error || "",external:result.external || "",
+  });
+  if (!save(next)) return false;
+  show(result.banner ? "" : result.text,Boolean(result.error));
+  render();
+  return true;
+}
+function findOrder(model,id) { return model.orders.find(order => order.id === id); }
+function getList(model,number) { return model.lists.find(list => list.number === Number(number)); }
+function currentRow(model,id) {
+  for (const list of [...model.lists].reverse()) {
+    const row = list.rows.find(item => item.id === id && !["withdrawn","returned"].includes(item.status));
+    if (row) return {list,row};
+  }
+  return null;
+}
+function missing(order) { return required.filter(([key]) => !String(order[key] ?? "").trim() || order[key] === false); }
+function hasAccount(model,order) {
+  return model.accounts.some(account=>account.platform===order.platform && account.name===order.account);
+}
+function rowState(row) {
+  return row.status === "working" ? scanSteps[row.warehouseStep || "product"] : rowStates[row.status];
+}
+function status(model, order) {
+  if (order.canceled) return rowStates.canceled;
+  if (missing(order).length) return "Проблемное отправление";
+  const active = currentRow(model,order.id);
+  if (active) return rowState(active.row);
+  if (!hasAccount(model,order)) return "Кабинет не настроен";
+  if (order.approved) return "Согласовано к повторному выпуску";
+  if (order.returned) return "Требуют внимания";
+  return "Новое";
+}
+function canIssue(model,order) {
+  return order.arrived && !order.canceled && hasAccount(model,order) && !missing(order).length &&
+    !currentRow(model,order.id) && (!order.returned || order.approved);
+}
+function canRepeat(model,order) {
+  if (!order.arrived || order.canceled || order.approved || !hasAccount(model,order) || missing(order).length) return false;
+  const active = currentRow(model,order.id);
+  return active ? !active.list.started && active.row.status === "assigned" : Boolean(order.returned);
+}
+function fmt(value) {
+  if (!value) return "—";
+  return new Date(value.length === 10 ? value+"T12:00:00" : value).toLocaleString("ru-RU",value.length === 10 ? {dateStyle:"short"} : {dateStyle:"short",timeStyle:"short"});
+}
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g,char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+}
+function btn(label,action,value="",css="",disabled=false) {
+  return `<button type="button" data-action="${action}" data-value="${esc(value)}"${css ? ' class="'+css+'"' : ""}${disabled ? " disabled" : ""}>${esc(label)}</button>`;
+}
+function panel(body) { return `<div class="panel stack">${body}</div>`; }
+function deliveryBadge(type) {
+  return `<span class="delivery${type === "realFBS" ? " courier" : ""}">${esc(type)}</span>`;
+}
+function activeAlerts(model = state) {
+  const outageIndex = model.connection.online ? -1 : model.feed.findLastIndex(item=>item.kind==="import-offline");
+  return model.feed.map((item,index)=>({item,index})).filter(({item,index})=>
+    !item.hiddenAt && (item.kind==="import-offline" ? index===outageIndex : item.priority)
+  ).reverse();
+}
+function alertCards(items) {
+  return `<div class="alerts">${items.map(({item,index})=>`<div class="alert ${item.priority === "urgent" ? "urgent" : "attention"}">
+    <p><strong>${esc(item.text)}</strong></p><div class="actions">${alertLink(item)}
+    <button type="button" data-action="hide-alert" data-value="${index}" aria-label="Скрыть уведомление. ${esc(item.text)}">Скрыть</button></div>
+  </div>`).join("")}</div>`;
+}
+function alertLink(item) {
+  if (item.list) return btn("Лист №"+item.list,"sheet",item.list);
+  return item.id ? btn("Отправление","order",item.id) : "";
+}
+function hideAlert(index) {
+  const {runId} = state;
+  const target=state.feed[index];
+  return withWorkspace(()=>{
+    const model=readCurrent();
+    const alert=activeAlerts(model).find(entry=>entry.index===index)?.item;
+    if (model.runId!==runId || !alert || alert.time!==target?.time || alert.text!==target.text) return;
+    alert.hiddenAt=new Date().toISOString();
+    if (save(model)) {
+      show(null);
+      render();
+      (important.querySelector('[data-action="hide-alert"]') || nav.querySelector('[aria-current="page"]')).focus({preventScroll:true});
+    }
+  });
+}
+function table(headers,rows,empty,caption) {
+  if (!rows.length) return `<p class="muted">${esc(empty)}</p>`;
+  return `<div class="table-wrap"><table><caption class="sr">${esc(caption)}</caption><thead><tr>${headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join("")}</tr></thead><tbody>${rows.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join("")+'</tr>').join("")}</tbody></table></div>`;
+}
+function bicycle(order) {
+  if (!order.photo) return '<span class="muted">Нет изображения</span>';
+  const color = catalogue.find(product => product.id === order.id).color;
+  return `<svg class="bike" viewBox="0 0 100 59" role="img" aria-label="Схематичный велосипед"><rect width="100" height="59" rx="7" fill="#f0f4f6"/><g fill="none" stroke="#344250" stroke-width="2.2"><circle cx="23" cy="39" r="13"/><circle cx="76" cy="39" r="13"/><path d="M38 21l-3-8m-6 0h12m23 7-2-8h9m-23 28 7 7h5"/></g><path d="M23 39 38 21 64 20 48 40Z M38 21 48 40 M64 20 76 39" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/><circle cx="48" cy="40" r="3" fill="#344250"/></svg>`;
+}
+// Standard Code 39 patterns for the characters used in a demo sheet code.
+const patterns = { "0":"bsbSBsBsb","1":"BsbSbsbsB","2":"bsBSbsbsB","3":"BsBSbsbsb","4":"bsbSBsbsB","5":"BsbSBsbsb","6":"bsBSBsbsb","7":"bsbSbsBsB","8":"BsbSbsBsb","9":"bsBSbsBsb",L:"bsBsbsbSB","-":"bSbsbsBsB","*":"bSbsBsBsb" };
+function barcode(code) {
+  let x = 10;
+  let bars = "";
+  for (const symbol of "*" + code + "*") {
+    for (const part of patterns[symbol]) {
+      const wide = part === part.toUpperCase() ? 3 : 1;
+      if (part.toLowerCase() === "b") bars += `<rect x="${x}" width="${wide}" y="0" height="29"/>`;
+      x += wide;
+    }
+    x++;
+  }
+  return `<svg class="barcode" viewBox="0 0 ${x+9} 29" aria-hidden="true"><rect width="100%" height="29" fill="white"/>${bars}</svg><span class="code">${esc(code)}</span>`;
+}
+function optionList(values,active,all) {
+  return `<option value="">${esc(all)}</option>${values.map(value=>`<option value="${esc(value)}"${value===active?" selected":""}>${esc(value)}</option>`).join("")}`;
+}
+const categories = [...new Set(catalogue.map(item=>item.category))];
+function matches(order) {
+  return order.delivery===filters.delivery && (!filters.platform || order.platform===filters.platform) && inAccount(order,filters.account)
+    && (!filters.category || order.category===filters.category);
+}
+function arrived() { return state.orders.filter(order=>order.arrived); }
+function accountOptions(platform,selected) {
+  return '<option value="">Все кабинеты</option>'+state.accounts.filter(account=>!platform || account.platform===platform).map(account=>
+    `<option value="${esc(account.id)}"${account.id===selected?" selected":""}>${esc(platform?account.name:account.platform+" · "+account.name)}</option>`).join("");
+}
+function inAccount(order,id) {
+  return !id || state.accounts.some(account=>account.id===id && account.platform===order.platform && account.name===order.account);
+}
+function selectedOrders() { return arrived().filter(order=>matches(order) && selection.get(order.id)!==false && canIssue(state,order)); }
+function accountTable(orders) {
+  return table(["Площадка","Кабинет","Заказов","Обмен","Последняя загрузка"], state.accounts.map(account=>[
+    esc(account.platform),esc(account.name),String(orders.filter(item=>item.platform===account.platform && item.account===account.name).length),
+    state.connection.online?"Доступен":'<strong class="red">Обмен прерван</strong>',fmt(state.connection.synced),
+  ]),"Заказы ещё не получены.","Заказы по кабинетам");
+}
+function doneCount(list) { return list.rows.filter(row=>row.status==="done").length; }
+function listProgress(list) {
+  const parts = ["Собрано " + doneCount(list) + " из " + list.rows.length];
+  for (const [statusName,label] of [["working","В работе"],["deferred","Отложено"],["returned","Отменено кладовщиком"],["canceled",rowStates.canceled],["withdrawn","Снято с листа"]]) {
+    const count = list.rows.filter(row=>row.status===statusName).length;
+    if (count) parts.push(label + " " + count);
+  }
+  return parts.join(" · ");
+}
+function listStatus(list) {
+  if (list.rows.every(row=>["done","returned","canceled","withdrawn"].includes(row.status))) return "Обработан";
+  return list.started ? "Сборка началась" : "Ожидает сборки";
+}
+function listTable(lists) {
+  return table(["Лист","Тип доставки","Дата сборки","Состояние","Собрано","Действия"],lists.map(list=>[
+    `№${list.number} · версия ${list.version}`,deliveryBadge(list.delivery),fmt(list.date),esc(listStatus(list)),
+    esc(listProgress(list)),
+    `<div class="actions">${btn("Открыть","sheet",list.number)}${btn("Печатная форма","preview",list.number)}</div>`,
+  ]),"Сборочных листов пока нет.","Сборочные листы");
+}
+function summary() {
+  const orders = arrived();
+  const stats = [
+    ["Сборочных листов",state.lists.length],["Заказов",orders.length],
+    ["Собрано",state.lists.reduce((n,list)=>n+doneCount(list),0)],
+    ["Товар не найден",orders.filter(order=>order.returned==="Товар не найден").length],
+    ["Брак",orders.filter(order=>order.returned==="Брак").length],
+    ["Отмены маркетплейсов",orders.filter(order=>order.canceled).length],
+  ];
+  const active = new Set(activeAlerts().map(entry=>entry.index));
+  const feed = state.feed.filter((item,index)=>!active.has(index) && (item.hiddenAt || index>=state.feed.length-6)).reverse();
+  return panel(`<h2>Сводка</h2><dl class="stats">${stats.map(([name,n])=>`<div class="stat"><dt>${name}</dt><dd>${n}</dd></div>`).join("")}</dl>`) +
+    panel(`<h2>Обмен с маркетплейсами</h2>${accountTable(orders)}${state.connection.online ? "" : "<p>Причина — нет связи с маркетплейсами. Срок восстановления пока не подтверждён. Ответственный — менеджер демонстрации.</p>"}`) +
+    panel(`<h2>Прогресс по листам</h2>${listTable(state.lists)}`) +
+    panel(`<h2>Уведомления</h2>${feed.length? feed.map(item=>`<div class="bar"><p><small>${fmt(item.time)}</small> · ${esc(item.text)}</p>${item.hiddenAt ? alertLink(item) : ""}</div>`).join("") : '<p class="muted">Уведомлений пока нет.</p>'}`);
+}
+function orderScreen() {
+  const orders = arrived();
+  const rows = orders.filter(matches).map(order=>{
+    const enabled=canIssue(state,order);
+    return [
+      `<input type="checkbox" data-pick="${order.id}" aria-label="Выбрать заказ ${esc(order.posting || order.id)}"${enabled&&selection.get(order.id)!==false?" checked":""}${enabled?"":" disabled"}>`,
+      btn(order.posting || order.id,"order",order.id),bicycle(order),
+      `<span>${esc(order.ozonName || "—")}</span><small>${esc(order.ozonArticle || "—")}</small>`,
+      `<span>${esc(order.oneName || "—")}</span><small>${esc(order.oneArticle || "—")}</small>`,
+      `<span>${esc(order.platform || "—")}</span><small>${esc(order.account || "—")}</small>`,fmt(order.deadline),esc(status(state,order)),
+    ];
+  });
+  const deliverySwitch = deliveryTypes.map(type=>
+    `<button type="button" data-action="delivery" data-value="${type}" aria-pressed="${type===filters.delivery}">${type}</button>`).join("");
+  return panel(`<div class="actions"><h2>Заказы</h2><div class="actions delivery-switch" role="group" aria-label="Тип доставки">${deliverySwitch}</div></div>
+    ${filters.delivery==="realFBS" ? '<p class="muted">Заказы для отдельного курьера. Выпускаются отдельным сборочным листом.</p>' : ""}
+    <div class="filters">
+    <label class="field">Дата сборки <input type="date" data-filter="date" value="${esc(filters.date)}"></label>
+    <label class="field">Площадка <select data-filter="platform">${optionList(platforms,filters.platform,"Все площадки")}</select></label>
+    <label class="field">Кабинет <select data-filter="account">${accountOptions(filters.platform,filters.account)}</select></label>
+    <label class="field">Категория <select data-filter="category">${optionList(categories,filters.category,"Все категории")}</select></label>
+    </div><div class="bar"><p>К выпуску ${selectedOrders().length} из ${orders.filter(matches).length} заказов</p>
+    <div class="actions">${btn("Собрать","build","","primary")}${btn("Добавить ранее выданные","repeat")}</div></div>
+    ${table(["Выбрать","Отправление","Изображение","Маркетплейс","1С","Площадка и кабинет","Срок отгрузки","Состояние"],rows,"По фильтрам ничего не найдено.","Очередь заказов")}`);
+}
+function issueScreen() {
+  const invalid = arrived().filter(order=>!order.canceled && (missing(order).length || !hasAccount(state,order)));
+  const attention = arrived().filter(order=>!order.canceled && order.returned && !order.approved);
+  const buttonName = `<div class="actions">${btn("Проблемные отправления · "+invalid.length,"issue-tab","invalid",issueTab==="invalid"?"primary":"")}${btn("Требуют внимания · "+attention.length,"issue-tab","attention",issueTab==="attention"?"primary":"")}</div>`;
+  const rows = (issueTab==="invalid"?invalid:attention).map(order=>{
+    const last = [...state.lists].reverse().find(list=>list.rows.some(row=>row.id===order.id));
+    return issueTab==="invalid" ? [
+      esc(order.posting || order.id),esc(order.ozonName || order.id),
+      esc([...missing(order).map(([,label])=>label), ...(hasAccount(state,order) ? [] : ["Кабинет не настроен"])].join(", ")),
+      order.requested?"Данные запрошены":"Ожидает исправления",
+      `<div class="actions">${btn("Запросить данные","request",order.id)}${btn("Ввести данные","edit",order.id)}${btn("Открыть заказ","order",order.id)}</div>`,
+    ] : [
+      esc(order.posting),esc(order.ozonName),esc(order.returned),last?btn("Лист №"+last.number,"sheet",last.number):"—",
+      `<div class="actions">${btn("Открыть заказ","order",order.id)}${btn("К повторному включению","repeat",order.id,"",!canRepeat(state,order))}</div>`,
+    ];
+  });
+  return panel(`<h2>Исключения</h2>${buttonName}${table(
+    issueTab==="invalid"?["Отправление","Товар","Недостающие данные","Состояние","Действия"]:["Отправление","Товар","Причина","Исходный лист","Действия"],
+    rows,"В этом разделе пока нет отправлений.","Список исключений")}`);
+}
+function orderDetails(id) {
+  const order=findOrder(state,id);
+  const row=currentRow(state,id);
+  const transmitted = row?.row.transmitted;
+  const incomplete=missing(order).length || !hasAccount(state,order);
+  const info = [["ID",order.id],["Площадка",order.platform],["Кабинет",order.account],["Юрлицо",order.entity],
+    ["Тип доставки",order.delivery],
+    ["Срок отгрузки",fmt(order.deadline)],["Артикул маркетплейса",order.ozonArticle],["Артикул 1С",order.oneArticle],
+    ["Наименование маркетплейс",order.ozonName],["Название 1С",order.oneName],["Вариант или цвет",order.variant],
+    ["Товарный штрихкод",order.barcode],["GTIN",order.gtin]];
+  return panel(`<div class="bar"><h2>Отправление ${esc(order.posting || order.id)}</h2>${btn("Назад","back")}</div>
+    <div class="actions">${bicycle(order)}<strong>${esc(status(state,order))}</strong>${row?btn("Лист №"+row.list.number,"sheet",row.list.number):""}</div>
+    <p>Маркировка и готовность на маркетплейсе — ${transmitted?"переданы в демонстрации":"не подтверждены"}. Списание в 1С — ${order.canceled?"задание отменено":"ожидает фактической отгрузки"}.</p>
+    ${table(["Поле","Значение"],info.map(([key,value])=>[key,esc(value || "—")]),"","Данные отправления")}
+    <div class="actions">${incomplete&&!order.canceled ? btn("Запросить данные","request",id)+btn("Ввести данные","edit",id):""}${btn("Журнал отправления","order-log",id)}</div>`);
+}
+function terminalAccess() {
+  try { return JSON.parse(localStorage.getItem(accessKey)) || { allowed:true, revision:0 }; }
+  catch { return { allowed:false, revision:0 }; }
+}
+function settings() {
+  const access=terminalAccess();
+  return panel(`<h2>Настройки</h2><div class="bar"><h3>Кабинеты маркетплейсов</h3>${btn("Добавить кабинет","add-account","","primary")}</div>
+    <p class="muted">Используйте тестовые API-ключи. Настройки хранятся в этом браузере.</p>
+    ${table(["Площадка","Кабинет","API-ключ","Действия"],state.accounts.map(account=>[
+      esc(account.platform),esc(account.name),account.apiKey?"•••••••• · задан":"Не задан",
+      `<div class="actions">${btn(account.apiKey?"Изменить API-ключ":"Задать API-ключ","edit-key",account.id)}${btn("Удалить кабинет","delete-account",account.id)}</div>`,
+    ]),"Добавьте кабинет маркетплейса.","Настроенные кабинеты")}`) +
+    panel(`<h3>Доступ к ТСД</h3><p><strong>Кладовщик · логин «кладовщик»</strong> · ${access.allowed?"Вход разрешён":"Авторизация отозвана"}</p>
+    <div class="actions">${btn(access.allowed?"Отозвать авторизацию":"Разрешить вход","terminal-access",access.allowed?"revoke":"allow")}</div>`);
+}
+function accountEditor(id) {
+  const account=state.accounts.find(item=>item.id===id);
+  popup(account?"API-ключ кабинета":"Добавить кабинет",`<form id="account-form" class="stack" data-id="${esc(id)}">
+    ${account?`<p>${esc(account.platform)} · ${esc(account.name)}</p>`:`
+      <label class="field">Площадка <select name="platform" required>${optionList(platforms,"","Выберите площадку")}</select></label>
+      <label class="field">Название кабинета <input name="name" required maxlength="80"></label>`}
+    <label class="field">${account?.apiKey?"Новый API-ключ":"API-ключ"} <input name="key" type="password" autocomplete="off" maxlength="512" ${account?"required":""}></label>
+    <div id="account-hint" role="status"></div>
+    <div class="actions"><button type="submit" class="primary">Сохранить</button></div>
+  </form>`);
+}
+async function saveAccount(form) {
+  const fields=new FormData(form);
+  const id=form.dataset.id;
+  const apiKey=fields.get("key").trim();
+  const name=fields.get("name")?.trim();
+  const platform=fields.get("platform");
+  const hint=dialog.querySelector("#account-hint");
+  state=readCurrent();
+  if (id ? !apiKey : !name || !platforms.includes(platform)) {
+    hint.textContent=id?"Введите тестовый API-ключ.":"Укажите площадку и название кабинета.";
+    return;
+  }
+  if (!id && state.accounts.some(account=>account.platform===platform && account.name.toLowerCase()===name.toLowerCase())) {
+    hint.textContent="На этой площадке уже есть кабинет с таким названием.";
+    return;
+  }
+  if (await change(id?"Изменён API-ключ кабинета":"Добавлен кабинет",model=>{
+    if (!id) {
+      model.accounts.push({id:crypto.randomUUID(),platform,name,apiKey});
+      return {text:"Кабинет «"+name+"» добавлен."};
+    }
+    const target=model.accounts.find(account=>account.id===id);
+    if (!target) return {text:"Кабинет уже удалён.",error:"ACCOUNT_NOT_FOUND"};
+    target.apiKey=apiKey;
+    return {text:"API-ключ кабинета обновлён."};
+  })) dialog.close();
+}
+function removeAccount(id) {
+  const account=state.accounts.find(item=>item.id===id);
+  if (!account) return;
+  popup("Удалить кабинет",`<p>${esc(account.platform)} · ${esc(account.name)}. Заказы и выпущенные листы сохранятся. Для новых листов понадобится настроенный кабинет.</p>
+    <div class="actions">${btn("Подтвердить удаление","confirm-delete-account",id,"primary")}</div>`);
+}
+function setTerminalAccess(allowed) {
+  const previous=terminalAccess();
+  if (previous.allowed===allowed) return;
+  try { localStorage.setItem(accessKey,JSON.stringify({allowed,revision:previous.revision+1})); }
+  catch { show("Не удалось сохранить доступ к ТСД.",true); return; }
+  change(allowed?"Разрешён вход на ТСД":"Отозвана авторизация ТСД",()=>({
+    text:allowed?"Вход на ТСД разрешён. Кладовщик входит заново.":"Авторизация кладовщика отозвана.",
+  }));
+}
+function printable(list) {
+  return `<div class="stack"><div><h2>Сборочный лист №${list.number} · версия ${list.version}</h2><p>Дата сборки ${fmt(list.date)}</p>
+    <p>Тип доставки <strong>${esc(list.delivery)}${list.delivery === "realFBS" ? " · отдельный курьер" : ""}</strong></p></div>
+    <div>${barcode("L"+list.number)}</div>
+    ${table(["Код строки","Отправление","Изображение","Артикул маркетплейса","Артикул и название 1С","Кабинет и юрлицо","Срок отгрузки","Вариант"],list.rows.map(row=>{
+      const item = row.snapshot;
+      const blocked = ["returned","canceled","withdrawn"].includes(row.status);
+      return [barcode(row.code)+(blocked?'<small class="red">'+esc(rowStates[row.status])+'</small>':""),esc(item.posting),bicycle(item),
+        esc(item.ozonArticle),
+        `<span>${esc(item.oneArticle)}</span><small>${esc(item.oneName)}</small>`,
+        `<span>${esc(item.platform)} · ${esc(item.account)}</span><small>${esc(item.entity)}</small>`,
+        fmt(item.deadline),esc(item.variant || "—")];
+    }),"","Печатный сборочный лист")}</div>`;
+}
+function sheetDetails(number) {
+  const list=getList(state,number);
+  const rows=list.rows.map(row=>[
+    btn(row.snapshot.posting,"order",row.id),esc(row.snapshot.oneName),esc(rowState(row)),
+    esc(row.reason || "—"),
+  ]);
+  const statusLine=`${listStatus(list)} · ${listProgress(list)}`;
+  return panel(`<div class="bar"><h2>Лист №${list.number} · версия ${list.version}</h2>${btn("Назад","back")}</div>
+    <div class="actions">${deliveryBadge(list.delivery)}${list.delivery==="realFBS" ? '<span>Отдельный курьер</span>' : ""}<p>${statusLine}</p></div>
+    <div class="actions">${btn("Печатная форма","preview",number,"primary")}${btn("Журнал листа","sheet-log",number)}</div>
+    ${table(["Отправление","Товар","Состояние","Причина"],rows,"","Задания листа")}`);
+}
+function logScreen(kind,value) {
+  const items = state.journal.filter(entry=>kind==="order" ?
+    entry.id===value || entry.rows?.includes(value) : entry.list===Number(value) || entry.listRefs?.includes(Number(value)));
+  return panel(`<div class="bar"><h2>Журнал ${kind==="order"?"отправления":"листа №"+value}</h2>${btn("Назад",kind==="order"?"order":"sheet",value)}</div>
+    ${table(["Время","Сотрудник / стол","Действие","Отправление / лист","Результат"],[...items].reverse().map(item=>[
+      fmt(item.time),esc(item.who),esc(item.action),
+      esc([item.posting?"№"+item.posting:"",item.id?"строка ID "+item.id:"",item.list?"лист №"+item.list+" v1":"",item.listRefs?.length?"листы "+item.listRefs.map(number=>"№"+number).join(", "):"",item.box?"коробка "+item.box:""].filter(Boolean).join(" · ")||"—"),
+      `<span>${esc(item.detail || "Выполнено")}</span><small>${esc([item.before&&item.after?item.before+" → "+item.after:"",item.error,item.external].filter(Boolean).join(" · "))}</small>`,
+    ]),"Событий пока нет.","Журнал операций")}`);
+}
+function render() {
+  nav.innerHTML=Object.entries(tabs).map(([key,label])=>btn(label,"tab",key)).join("");
+  nav.querySelector(`[data-value="${tab}"]`).setAttribute("aria-current","page");
+  const alerts=activeAlerts();
+  const banner=alerts.length ? alertCards(alerts) : "";
+  if (important.innerHTML!==banner) important.innerHTML=banner;
+  let body;
+  if (drill?.kind==="draft") body=draftScreen(drill);
+  else if (drill?.kind==="sheet") body=sheetDetails(drill.value);
+  else if (drill?.kind==="order") body=orderDetails(drill.value);
+  else if (drill?.kind==="order-log") body=logScreen("order",drill.value);
+  else if (drill?.kind==="sheet-log") body=logScreen("sheet",drill.value);
+  else if (drill?.kind==="preview") {
+    const list=getList(state,drill.value);
+    const content=printable(list);
+    body=panel(`<div class="bar"><h2>Печатная форма</h2><div class="actions">${btn("Печать листа","print",list.number,"primary")}${btn("К карточке листа","sheet",list.number)}</div></div>${content}`);
+    printArea.innerHTML=content;
+  } else if (tab==="summary") body=summary();
+  else if (tab==="orders") body=orderScreen();
+  else if (tab==="lists") body=panel(`<h2>Сборочные листы</h2>${listTable(state.lists)}`);
+  else if (tab==="issues") body=issueScreen();
+  else body=settings();
+  if (drill?.kind!=="preview") printArea.replaceChildren();
+  view.className="stack";
+  view.innerHTML=body;
+  renderSimulator();
+}
+
+function popup(title,body) {
+  dialog.innerHTML=`<div class="stack"><div class="bar"><h2 id="dialog-title">${esc(title)}</h2>${btn("Закрыть","close-dialog")}</div>${body}</div>`;
+  if (!dialog.open) dialog.showModal();
+}
+function parseDate(value) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(value)) return false;
+  const date=new Date(value+"T00:00:00Z");
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0,10)===value;
+}
+function prepareBuild() {
+  const orders=selectedOrders();
+  if (!parseDate(filters.date)) return show("Укажите дату сборки.",true);
+  if (!orders.length) return show("Выберите хотя бы один новый или согласованный к повторному выпуску заказ.",true);
+  tab="lists";
+  drill={kind:"draft",ids:orders.map(order=>order.id),date:filters.date,delivery:filters.delivery,runId:state.runId};
+  show(null);
+  render();
+  view.querySelector("h2").focus();
+}
+function draftScreen(draft) {
+  const orders=draft.ids.map(id=>findOrder(state,id));
+  const blocked=orders.some(order=>order?.delivery!==draft.delivery || !canIssue(state,order));
+  const rows=orders.filter(Boolean).map(order=>[
+    esc(order.posting),bicycle(order),esc(order.ozonArticle),
+    `<span>${esc(order.oneArticle)}</span><small>${esc(order.oneName)}</small>`,
+    esc(order.platform+" · "+order.account),fmt(order.deadline),esc(status(state,order)),
+  ]);
+  return panel(`<div class="bar"><h2 tabindex="-1">Сборочный лист · черновик</h2>${btn("Назад к заказам","tab","orders")}</div>
+    <p>Дата сборки ${fmt(draft.date)} · заказов ${orders.length} · ${deliveryBadge(draft.delivery)}</p>
+    ${table(["Отправление","Изображение","Артикул маркетплейса","Артикул и название 1С","Площадка и кабинет","Срок отгрузки","Состояние"],rows,"Нет доступных заказов.","Состав сборочного листа")}
+    ${blocked ? '<p class="red">Состав изменился. Вернитесь к заказам и проверьте выбор.</p>' : ""}
+    <div class="actions">${btn("Выпустить лист","issue","","primary",blocked)}</div>`);
+}
+async function issue(draft) {
+  const {ids,date,delivery,runId}=draft;
+  if (!parseDate(date) || !ids.length || !deliveryTypes.includes(delivery)) return;
+  let issuedNumber;
+  const saved=await change("Выпуск сборочного листа", model=>{
+    const orders=ids.map(id=>findOrder(model,id));
+    if (model.runId!==runId || orders.some(order=>order?.delivery!==delivery || !canIssue(model,order))) {
+      return {text:"Состав листа изменился. Вернитесь к заказам и проверьте выбор.",error:"DRAFT_CHANGED"};
+    }
+    const number=model.nextNumber++;
+    model.lists.push({
+      number,version:1,date,delivery,started:false,printCount:0,
+      rows:orders.map((order,index)=>{
+        order.returned="";
+        order.approved=false;
+        return {id:order.id,code:"L"+number+"-"+(index+1),status:"assigned",reason:"",snapshot:{...order}};
+      }),
+    });
+    pushFeed(model,"Лист №"+number+" выпущен.");
+    issuedNumber=number;
+    return {text:"Выпущен лист №"+number,list:number,rows:ids};
+  });
+  if (saved && issuedNumber && drill===draft) {
+    drill={kind:"sheet",value:issuedNumber};
+    render();
+  }
+}
+function showRepeat(initial="", search={date:"",account:"",category:""}, delivery=findOrder(state,initial)?.delivery || filters.delivery) {
+  const previous=arrived().filter(order=>order.delivery===delivery && state.lists.some(list=>list.rows.some(row=>row.id===order.id) &&
+    (!search.date || list.date===search.date)) && inAccount(order,search.account) &&
+    (!search.category || order.category===search.category));
+  popup("Добавить ранее выданные",`<p data-repeat-delivery="${delivery}">Тип доставки ${deliveryBadge(delivery)}</p><div class="filters">
+    <label class="field">Дата прежнего листа <input type="date" data-repeat-filter="date" value="${esc(search.date)}"></label>
+    <label class="field">Кабинет <select data-repeat-filter="account">${accountOptions("",search.account)}</select></label>
+    <label class="field">Категория <select data-repeat-filter="category">${optionList(categories,search.category,"Все категории")}</select></label>
+    </div><p>Если прежний лист уже в работе, дождитесь возврата задания со склада. Для листа без начатой сборки подтверждение снимет выбранную строку с прежнего листа.</p>
+    ${previous.length ? previous.map(order=>`<label class="choice"><input type="checkbox" data-repeat-id="${order.id}"${canRepeat(state,order)?"":" disabled"}${initial===order.id&&canRepeat(state,order)?" checked":""}><span>${esc(order.posting)} · ${esc(order.ozonName)} <small>· ${esc(status(state,order))}</small></span></label>`).join("") : '<p class="muted">Нет ранее выданных заказов по фильтрам.</p>'}
+    <div id="repeat-hint" role="status"></div>
+    <div class="actions">${btn("Выбрать все доступные","repeat-all")}${btn("Подтвердить повторное включение","repeat-save","","primary")}</div>`);
+}
+async function approveRepeat() {
+  const ids=[...dialog.querySelectorAll("[data-repeat-id]:checked:not(:disabled)")].map(node=>node.dataset.repeatId);
+  const delivery=dialog.querySelector("[data-repeat-delivery]").dataset.repeatDelivery;
+  if (!ids.length) {
+    dialog.querySelector("#repeat-hint").textContent="Выберите хотя бы одно доступное задание.";
+    return;
+  }
+  if (await change("Разрешено повторное включение",model=>{
+    const approved=[];
+    const listRefs=new Set();
+    for (const id of ids) {
+      const order=findOrder(model,id);
+      if (order?.delivery!==delivery || !canRepeat(model,order)) continue;
+      const active=currentRow(model,id);
+      if (active) {
+        active.row.status="withdrawn";
+        active.row.reason="Снято менеджером для повторной выдачи";
+      }
+      const previous = active?.list || [...model.lists].reverse().find(list=>list.rows.some(row=>row.id===id));
+      if (previous) listRefs.add(previous.number);
+      order.approved=true;
+      approved.push(id);
+    }
+    return {text:approved.length?"Задания согласованы к выпуску. Откройте «Заказы», выберите "+delivery+" и нажмите «Собрать».":"Выбранные задания теперь недоступны.",rows:approved,listRefs:[...listRefs],error:approved.length?"":"REPEAT_BLOCKED"};
+  })) dialog.close();
+}
+function editForm(id) {
+  const order=findOrder(state,id);
+  if (!order || order.canceled || (!missing(order).length && hasAccount(state,order))) return;
+  popup("Ввести данные отправления №"+(order.posting || order.id),`<form id="order-form" class="stack" data-id="${id}">
+    <label class="choice"><input type="checkbox" name="photo"${order.photo?" checked":""} required>Использовать схематичное изображение велосипеда</label>
+    <div class="form-grid">${formFields.map(([key,label])=>`<label class="field">${label}<input name="${key}" type="${key==="deadline"?"date":"text"}" value="${esc(order[key])}"${key==="variant"?"":" required"}></label>`).join("")}</div>
+    <div id="edit-hint" role="status"></div>
+    <div class="actions"><button type="submit" class="primary">Сохранить и проверить</button></div>
+    </form>`);
+}
+dialog.addEventListener("submit",async event=>{
+  if (event.target.id==="account-form") {
+    event.preventDefault();
+    saveAccount(event.target);
+    return;
+  }
+  if (event.target.id!=="order-form") return;
+  event.preventDefault();
+  const form=event.target;
+  const values=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,value.trim()]));
+  values.photo=values.photo==="on";
+  const source=findOrder(state,form.dataset.id);
+  const hint=dialog.querySelector("#edit-hint");
+  if (missing({...source,...values}).length) { hint.textContent="Заполните все обязательные поля."; return; }
+  if (!hasAccount(state,values)) { hint.textContent="Укажите площадку и кабинет из настроек."; return; }
+  if (state.orders.some(order=>order.id!==source.id && order.platform===values.platform && order.account===values.account && order.posting===values.posting)) {
+    hint.textContent="Отправление с этим номером уже есть в кабинете.";
+    return;
+  }
+  if (await change("Исправлены данные отправления",(_,order)=>{
+    Object.assign(order,values,{requested:false});
+    return {text:"Данные проверены. Отправление доступно к выпуску."};
+  },{id:source.id})) dialog.close();
+});
+dialog.addEventListener("change",event=>{
+  if (!event.target.dataset.repeatFilter) return;
+  const values=Object.fromEntries([...dialog.querySelectorAll("[data-repeat-filter]")].map(node=>[node.dataset.repeatFilter,node.value]));
+  showRepeat("",values,dialog.querySelector("[data-repeat-delivery]").dataset.repeatDelivery);
+});
+function pushFeed(model,message,details={}) { model.feed.push({time:new Date().toISOString(),text:message,...details}); }
+function receive(model) {
+  const order=model.orders[2];
+  order.arrived=true;
+  model.connection.pending=false;
+  model.connection.synced=new Date().toISOString();
+  pushFeed(model,"Срочный заказ №"+order.posting+" получен · "+order.delivery+".");
+}
+function renderSimulator() {
+  const ready=arrived().filter(order=>!order.canceled && !currentRow(state,order.id) && !missing(order).length && !order.returned);
+  const openedList = drill && ["sheet","preview","sheet-log"].includes(drill.kind) ? getList(state,drill.value) : null;
+  const shownLists = openedList ? [openedList] : [...state.lists].reverse();
+  const unassigned = arrived().filter(order=>!order.canceled && !currentRow(state,order.id));
+  sim.innerHTML=`<div class="actions">
+    ${state.connection.online?btn("Прервать импорт","offline"):btn("Восстановить импорт","online")}
+    ${btn("Поступил срочный заказ "+state.orders[2].delivery+" · ID 50137","receive","","",state.orders[2].arrived||state.connection.pending)}
+    ${ready.length?btn("Пришёл заказ без изображения · №"+ready[0].posting,"invalid",ready[0].id):""}</div>
+    ${!openedList && unassigned.length ? `<div class="actions">${unassigned.map(order=>btn("Отмена маркетплейса · №"+order.posting,"cancel",order.id,"",!state.connection.online)).join("")}</div>` : ""}
+    ${shownLists.map(list=>`<section class="simulation-list">
+    <h3>Лист №${list.number} · ${esc(list.delivery)}</h3>
+    <p class="muted">${esc(listProgress(list))}</p>
+    ${list.rows.map(row=>`<div class="simulation-row">
+      <p><strong>№${esc(row.snapshot.posting)} · ${esc(row.code)}</strong> · ${esc(rowState(row))}</p>
+      ${["assigned","working","deferred","done","returned"].includes(row.status) && !findOrder(state,row.id)?.canceled ?
+        btn("Отмена маркетплейса","cancel-row",row.code,"",!state.connection.online) : ""}
+    </div>`).join("")}
+  </section>`).join("")}`;
+}
+function targetRow(model,code) {
+  const found=model.lists.flatMap(list=>list.rows.map(row=>({list,row}))).find(item=>item.row.code===code);
+  if (!found) return null;
+  const active=currentRow(model,found.row.id);
+  if (active) return active.row.code===code ? active : null;
+  const latest = [...model.lists].reverse().find(list=>list.rows.some(row=>row.id===found.row.id));
+  return found.row.status==="returned" && found.list===latest ? found : null;
+}
+function simulateCancel(id,code) {
+  change("Отмена со стороны маркетплейса",(model,order)=>{
+    const active=code ? targetRow(model,code) : currentRow(model,id);
+    if (!model.connection.online || order.canceled || (code && active?.row.code!==code)) {
+      return {text:"Отмена для выбранной строки сейчас недоступна.",error:"CANCEL_UNAVAILABLE"};
+    }
+    const assembled=active?.row.status==="done";
+    order.canceled=true;
+    order.approved=false;
+    if (active) {
+      active.row.status="canceled";
+      active.row.reason=assembled ? "Снять собранную коробку с отгрузки" : rowStates.canceled;
+    }
+    const text="Маркетплейс «"+order.platform+"» отменил отправление №"+order.posting+(active?" в листе №"+active.list.number: "")+"."+
+      (assembled?" Снимите коробку с отгрузки.":"");
+    pushFeed(model,text,{priority:"urgent",id,list:active?.list.number});
+    return {text,list:active?.list.number,banner:true};
+  },{id,who:"Маркетплейс · демонстрация"});
+}
+window.addEventListener("storage",event=>{
+  if (event.key===accessKey) { if (tab==="settings") render(); return; }
+  if (event.key!==storageKey || !event.newValue) return;
+  state = readCurrent();
+  if (drill?.kind==="draft" && drill.runId!==state.runId) drill=null;
+  if (drill && ["sheet","sheet-log","preview"].includes(drill.kind) && !getList(state,drill.value)) drill=null;
+  render();
+});
+function openDrill(kind,value) {
+  drill={kind,value};
+  show(null);
+  render();
+}
+document.addEventListener("change",event=>{
+  const {filter,pick}=event.target.dataset;
+  if (filter) {
+    filters[filter]=event.target.value;
+    if (filter==="platform" && !state.accounts.some(account=>account.id===filters.account && (!filters.platform || account.platform===filters.platform))) filters.account="";
+    render();
+    view.querySelector(`[data-filter="${filter}"]`)?.focus();
+  }
+  if (pick) { selection.set(pick,event.target.checked); render(); }
+});
+document.addEventListener("click",async event=>{
+  const control=event.target.closest("button[data-action]");
+  if (!control) return;
+  const {action,value}=control.dataset;
+  switch(action) {
+    case "open-simulation": show(null); simulation.showModal(); break;
+    case "add-account": case "edit-key": accountEditor(value); break;
+    case "delete-account": removeAccount(value); break;
+    case "confirm-delete-account":
+      if (filters.account===value) filters.account="";
+      if (await change("Удалён кабинет",model=>{
+        model.accounts=model.accounts.filter(account=>account.id!==value);
+        return {text:"Кабинет удалён."};
+      })) dialog.close();
+      break;
+    case "terminal-access": setTerminalAccess(value==="allow"); break;
+    case "tab": tab=value; drill=null; show(null); render(); break;
+    case "hide-alert": await hideAlert(Number(value)); break;
+    case "delivery":
+      if (deliveryTypes.includes(value)) {
+        filters.delivery=value; show(null); render();
+        view.querySelector(`[data-action="delivery"][data-value="${value}"]`).focus();
+      }
+      break;
+    case "back": drill=null; show(null); render(); break;
+    case "issue-tab": issueTab=value; render(); break;
+    case "order": case "sheet": case "order-log": case "sheet-log": case "preview": openDrill(action,value); break;
+    case "build": prepareBuild(); break;
+    case "issue": if (drill?.kind==="draft") await issue(drill); break;
+    case "repeat": showRepeat(value); break;
+    case "repeat-all": dialog.querySelectorAll("[data-repeat-id]:not(:disabled)").forEach(node=>{node.checked=true;}); break;
+    case "repeat-save": approveRepeat(); break;
+    case "close-dialog": dialog.close(); break;
+    case "edit": editForm(value); break;
+    case "request":
+      change("Запросить данные",(_,order)=>{
+        order.requested=true;
+        return {text:"Запрос данных зафиксирован в демонстрации."};
+      },{id:value});
+      break;
+    case "print":
+      if (await change("Открыта печать сохранённого листа",model=>{
+        getList(model,value).printCount++;
+        return {text:"Открыта печать листа №"+value+".",list:Number(value)};
+      })) window.print();
+      break;
+    case "offline":
+      change("Импорт прерван",model=>{
+        if (!model.connection.online) return {};
+        model.connection.online=false;
+        const text="Импорт маркетплейсов прерван. Последняя успешная загрузка "+fmt(model.connection.synced)+".";
+        pushFeed(model,text,{kind:"import-offline",priority:"attention"});
+        return {text,error:"IMPORT_OFFLINE",banner:true};
+      },{who:"Обмен · демонстрация"});
+      break;
+    case "online":
+      change("Импорт восстановлен",model=>{
+        model.connection.online=true;
+        if (model.connection.pending) receive(model);
+        model.connection.synced=new Date().toISOString();
+        const text="Обмен восстановлен. Все заказы получены.";
+        pushFeed(model,text);
+        return {text};
+      },{who:"Обмен · демонстрация"});
+      break;
+    case "receive":
+      change("Поступление срочного заказа",model=>{
+        if (model.connection.online) {
+          receive(model);
+          return {text:"Срочный заказ получен. Откройте «Заказы» → "+model.orders[2].delivery+"."};
+        }
+        model.connection.pending=true;
+        return {text:"Импорт прерван. Заказ будет дочитан при восстановлении.",error:"IMPORT_OFFLINE"};
+      },{id:"50137",who:"Маркетплейс · демонстрация"});
+      break;
+    case "invalid":
+      change("Получены неполные данные",(_,order)=>{
+        order.photo=false;
+        return {text:"Отправление без изображения перемещено в «Проблемные отправления».",error:"MISSING_PHOTO"};
+      },{id:value,who:"Маркетплейс · демонстрация"});
+      break;
+    case "cancel-row": {
+      const item=targetRow(state,value);
+      if (item) simulateCancel(item.row.id,value);
+      break;
+    }
+    case "cancel": simulateCancel(value); break;
+    case "reset":
+      if (window.confirm("Начать показ заново? Текущие листы, прогресс и журнал демонстрации будут сброшены в обеих вкладках.") && await withWorkspace(()=>save(fresh()))) {
+        tab="summary"; drill=null; issueTab="invalid"; selection=new Map();
+        filters=defaultFilters();
+        show(null); render();
+      }
+      break;
+  }
+});
+render();
+</script>
+</body>
+</html>

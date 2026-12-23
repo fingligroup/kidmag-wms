@@ -1,0 +1,92 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Services\Marketplace;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class TestModeTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private string $scratch;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->scratch = sys_get_temp_dir().DIRECTORY_SEPARATOR.'kidmag-'.Str::uuid();
+        File::makeDirectory($this->scratch.'/app', 0755, true);
+        File::makeDirectory($this->scratch.'/logs', 0755, true);
+        $this->app->useStoragePath($this->scratch);
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->scratch);
+        parent::tearDown();
+    }
+
+    public function test_test_mode_dispatches_a_read_post_but_logs_the_write_with_its_request(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api-seller.ozon.ru/v4/posting/fbs/list' => Http::response(['postings' => []]),
+            'https://api-seller.ozon.ru/v4/posting/fbs/ship' => Http::response(['result' => []]),
+        ]);
+        $account = (object) ['name' => 'Тестовый кабинет', 'client_id' => '123', 'api_key' => Crypt::encryptString('hidden-key')];
+        $products = [['id' => 576454, 'quantity' => 2, 'marked' => false]];
+        $marketplace = app(Marketplace::class);
+        $this->assertTrue($marketplace->testMode());
+        $marketplace->shipments($account);
+        $result = $marketplace->ship($account, '1701', $products, 'operation-1');
+
+        $this->assertSame('simulated', $result['outcome']);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/fbs/list'));
+        $path = storage_path('logs/marketplace-test.log');
+        $raw = File::get($path);
+        $this->assertStringNotContainsString('hidden-key', $raw);
+        $record = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('Подтвердить сборку отправления Ozon №1701', $record['description']);
+        $this->assertSame('POST', $record['request']['method']);
+        $this->assertSame('https://api-seller.ozon.ru/v4/posting/fbs/ship', $record['request']['url']);
+        $this->assertSame('1701', $record['request']['body']['posting_number']);
+        $this->assertSame([['product_id' => 576454, 'quantity' => 2]], $record['request']['body']['packages'][0]['products']);
+
+        $marketplace->setTestMode(false);
+        $this->assertSame('sent', $marketplace->ship($account, '1701', $products, 'operation-2')['outcome']);
+        Http::assertSentCount(2);
+        $this->assertSame($raw, File::get($path));
+    }
+
+    public function test_terminal_replays_the_same_completion_without_another_log_entry(): void
+    {
+        config(['wms.demo' => true]);
+        $this->seed();
+        $auth = $this->postJson('/api/v1/tsd/login', [
+            'email' => 'worker@kidmag.local', 'password' => '12345678',
+        ])->assertOk()->json('token');
+        $list = DB::table('picking_lists')->insertGetId(['created_at' => now()]);
+        $row = DB::table('shipments')->where('posting', '1701');
+        $row->update(['list_id' => $list, 'status' => 'assigned']);
+        $id = $row->value('id');
+        $event = [
+            'id' => (string) Str::uuid(), 'shipment_id' => $id,
+            'row_code' => "L{$list}-{$id}", 'event' => 'complete',
+            'scans' => [['barcode' => '2050000111111', 'mark' => '010205000011111121DEMO']],
+        ];
+
+        Http::preventStrayRequests();
+        $this->withToken($auth)->postJson('/api/v1/tsd/events', $event)->assertOk()->assertJson(['status' => 'simulated']);
+        $this->withToken($auth)->postJson('/api/v1/tsd/events', $event)->assertOk()->assertJson(['status' => 'simulated']);
+        Http::assertNothingSent();
+        $this->assertCount(1, file(storage_path('logs/marketplace-test.log'), FILE_IGNORE_NEW_LINES));
+        $this->assertDatabaseCount('picking_events', 1);
+    }
+}

@@ -1,0 +1,946 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>МарсГрупп — прототип ТСД</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #192331; background: #f3f5f7; line-height: 1.48; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(100% - 32px, 920px); margin: 28px auto 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+  .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+  h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
+  h1 { font-size: 1.45rem; }
+  h2 { font-size: 1.32rem; line-height: 1.3; }
+  h3 { font-size: 1rem; }
+  small, .muted { color: #4f5d6c; }
+  .connection { color: #315447; font-size: .875rem; white-space: nowrap; }
+  .connection.offline { color: #962923; }
+  .pane { background: #fff; border: 1px solid #cdd4dc; border-radius: 8px; }
+  .pane { padding: 17px; display: grid; gap: 12px; min-width: 0; }
+  .simulation-launch { margin-top: 12px; }
+  dialog { width: min(520px,100% - 24px); max-height: calc(100% - 24px); border: 1px solid #b7c1cd; border-radius: 8px; padding: 16px; color: inherit; }
+  dialog::backdrop { background: #19233166; }
+  .dialog-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .dialog-content, .login-form, label.field { display: grid; gap: 8px; }
+  input:not([type="radio"]) { min-height: 44px; width: 100%; padding: 7px 9px; border: 1px solid #b7c1cd; border-radius: 5px; font: inherit; }
+  .meta { font-size: .875rem; color: #4f5d6c; }
+  .context { display: flex; align-items: center; gap: 10px; padding: 9px 11px; background: #f3f5f8; border-left: 3px solid #67788b; }
+  .context strong { display: block; }
+  .bike { flex: none; width: 78px; height: auto; }
+  .print-history summary { cursor: pointer; }
+  .print-history .buttons { margin-top: 8px; }
+  .notice, .success, .error { padding: 10px 12px; border-radius: 4px; }
+  .notice { background: #fbf3df; color: #654817; }
+  .success { background: #e9f4ee; color: #27583f; }
+  .error { background: #fbedeb; color: #892820; }
+  .feedback-title { display: block; }
+  .buttons { display: grid; gap: 7px; }
+  .buttons:empty { display: none; }
+  button { min-height: 44px; padding: 8px 11px; border: 1px solid #b7c1cd; border-radius: 5px; background: #fff; color: #192331; font: inherit; font-size: .94rem; text-align: left; cursor: pointer; }
+  button:hover:not(:disabled) { background: #edf2f7; }
+  :focus-visible { outline: 3px solid #2d70b1; outline-offset: 2px; }
+  button.primary { background: #244c74; color: #fff; border-color: #244c74; }
+  button.primary:hover:not(:disabled) { background: #173b5f; }
+  button.danger { color: #892820; border-color: #d7a4a0; }
+  button:disabled { opacity: .52; cursor: default; }
+  fieldset { display: grid; gap: 6px; margin: 0; padding: 8px 10px; border: 1px solid #cdd4dc; border-radius: 5px; }
+  fieldset label { display: flex; align-items: center; gap: 8px; min-height: 42px; cursor: pointer; }
+  .events { margin: 0; }
+  .events + .events { padding-top: 12px; border-top: 1px solid #dee3e8; }
+  .events h3 { margin-bottom: 7px; }
+  .queue { list-style: none; padding: 0; margin: 0; border-top: 1px solid #dee3e8; }
+  .queue li { padding: 8px 0; border-bottom: 1px solid #dee3e8; }
+  .queue small { display: block; }
+  #sim-feedback:empty, .login-feedback:empty { display: none; }
+  #storage-error:empty { display: none; }
+  #storage-error { margin-bottom: 12px; }
+  @media (max-width: 650px) {
+    main { width: min(100% - 20px, 520px); margin-top: 14px; }
+    header { flex-wrap: wrap; gap: 8px; }
+    .pane { padding: 13px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>МарсГрупп · ТСД</h1><small>Демонстрация сборки маркированных товаров</small></div>
+    <div class="header-actions">
+      <p id="connection" class="connection" role="status"></p>
+      <button id="close-shift" type="button" hidden>Закрыть смену</button>
+    </div>
+  </header>
+  <div id="storage-error" class="error" role="alert"></div>
+  <section id="screen" class="pane" aria-label="Экран ТСД" aria-live="polite"></section>
+  <button id="open-simulation" class="simulation-launch" type="button" aria-haspopup="dialog" hidden>Имитация событий</button>
+</main>
+<dialog id="simulation" aria-labelledby="sim-title">
+  <div class="dialog-bar"><h2 id="sim-title">Имитация событий</h2><form method="dialog"><button>Закрыть</button></form></div>
+  <div class="dialog-content">
+    <div id="sim-feedback" role="status"></div>
+    <div id="events" class="dialog-content"></div>
+  </div>
+</dialog>
+<script>
+"use strict";
+
+const storageKey = "marsgrupp-manager-demo-v1";
+const workspaceLock = storageKey+"-workspace";
+const accessKey = "marsgrupp-demo-tsd-access-v1";
+const operator = { login:"кладовщик", pin:"1234", label:"Кладовщик (демо)" };
+const stages = {
+  open: "Открытие листа", queue: "Выбор задания", barcode: "Скан товара",
+  mark: "Скан Data Matrix", verify: "Проверка марки", confirm: "Подтверждение",
+  send: "Передача в маркетплейс", reconcile: "Сверка отправки",
+  print: "Печать этикетки", printed: "Печать этикетки",
+  cancel: "Подтверждение отмены", closed: "Лист закрыт",
+};
+const mistakes = {
+  type: ["SCAN_TYPE", "Неверный тип штрихкода"],
+  unknown: ["SCAN_UNKNOWN", "Код не найден в текущем листе"],
+  mismatch: ["PRODUCT_MISMATCH", "Несовпадение товара"],
+  variant: ["PRODUCT_VARIANT", "Неверный вариант/цвет товара"],
+  unreadable: ["MARK_UNREADABLE", "Код маркировки отсутствует или не читается"],
+  wrongMark: ["MARK_PRODUCT", "Неверный товар"],
+  duplicateMark: ["MARK_DUPLICATE", "Код внесён в базу"],
+  entity: ["MARK_ENTITY", "ЧЗ принадлежит другому ЮЛ"],
+  verify: ["MARK_UNCONFIRMED", "Ожидает проверки"],
+  complete: ["TASK_DONE", "Задание уже обработано"],
+  canceled: ["TASK_CANCELED", "Задание отменено"],
+  openTasks: ["LIST_OPEN_TASKS", "В листе остались открытые задания"],
+};
+
+const screen = document.getElementById("screen");
+const events = document.getElementById("events");
+const simulation = document.getElementById("simulation");
+const simulationButton = document.getElementById("open-simulation");
+const simFeedback = document.getElementById("sim-feedback");
+const shiftButton = document.getElementById("close-shift");
+const connection = document.getElementById("connection");
+const storageError = document.getElementById("storage-error");
+
+const openStatuses = ["assigned","working","deferred"];
+
+function emptySheet() {
+  return { number:null, version:null, delivery:"", phase:"open", activeId:null, queue:[], tasks:{},
+    nextResponse:"", queueHistory:[], message:null, dialog:null, offline:false, poweredOff:false };
+}
+
+function emptyTerminal() {
+  return { ...emptySheet(), revision:0, log:[], labels:[], shift:null };
+}
+
+function loadSheet(list) {
+  return {
+    ...emptySheet(), number:list.number, version:list.version, delivery:list.delivery || "FBS",
+    phase:"queue", queue:list.rows.map(row=>row.code),
+    tasks:Object.fromEntries(list.rows.map(row=>[row.code,{
+      id:row.code, code:row.code, order:row.snapshot.posting, product:row.snapshot,
+      status:{assigned:"ready",working:"ready",returned:"canceled",canceled:"marketCanceled"}[row.status] || row.status,
+      phase:"barcode", marks:[], unreadable:0, history:[], reason:row.reason, command:null,
+    }])),
+  };
+}
+
+let workspace;
+let state = emptyTerminal();
+let storageAvailable = true;
+let responseTimer;
+
+function readWorkspace() {
+  return JSON.parse(localStorage.getItem(storageKey));
+}
+
+function sheetOf(model, number) {
+  return model?.lists.find(list=>list.number===number);
+}
+
+function syncTerminal(model) {
+  const local = structuredClone(model?.warehouse || emptyTerminal());
+  if (local.number === null) return local;
+  const sheet = sheetOf(model,local.number);
+  if (!sheet || local.version !== sheet.version) return { ...local, ...emptySheet() };
+  for (const row of sheet.rows) {
+    if (!["canceled","withdrawn"].includes(row.status)) continue;
+    const task = local.tasks[row.code];
+    const next = row.status === "canceled" ? "marketCanceled" : "withdrawn";
+    if (task.status === next) continue;
+    task.status = next;
+    task.reason = row.reason;
+    local.queueHistory = local.queueHistory.filter(item=>item.id!==row.code);
+    if (local.activeId === row.code) {
+      local.activeId = null;
+      local.dialog = null;
+      local.phase = "queue";
+    }
+    local.message = {title:next === "marketCanceled" ?
+      "Маркетплейс отменил отправление №"+task.order : "Отправление №"+task.order+" снято с листа",
+      hint:row.reason, tone:"error"};
+  }
+  return local;
+}
+
+function refresh() {
+  try {
+    workspace = readWorkspace();
+    state = syncTerminal(workspace);
+    storageAvailable = true;
+    storageError.textContent = "";
+  } catch {
+    storageAvailable = false;
+    state = emptyTerminal();
+    storageError.textContent = "Не удалось прочитать данные. Проверьте доступ браузера к хранилищу и снова откройте файл.";
+  }
+  render();
+}
+
+function terminal(task) {
+  return ["done","canceled","marketCanceled","withdrawn"].includes(task.status);
+}
+
+function current(model = state) {
+  return model.tasks[model.activeId];
+}
+
+function stage(task, model) {
+  return task && model.activeId === task.id ? task.phase : model.phase;
+}
+
+function record(before, after, action, taskBefore, taskAfter, issue) {
+  const task = taskAfter || taskBefore;
+  const scan = taskBefore || taskAfter;
+  const entry = {
+    time: new Date().toISOString(), employee: operator.label, desk: "Стол 1",
+    list: after.number, version: after.version, order: task?.order,
+    row: task?.id, box: scan ? 1 : null,
+    stage: stages[before.dialog || stage(taskBefore, before)],
+    before: statusForLog(before, taskBefore),
+    after: statusForLog(after, taskAfter), action,
+    result: issue ? issue.title : "Выполнено", error: issue?.code,
+    command: task?.command?.id,
+  };
+  after.log.push(entry);
+  return entry;
+}
+
+function statusForLog(model, task) {
+  if (model.poweredOff) return "ТСД выключен";
+  if (model.offline) return "Нет связи";
+  if (!task) return stages[model.phase];
+  if (model.activeId === task.id) return stages[task.phase] + " (" + task.marks.length + " шт.)";
+  return taskStatus(task);
+}
+
+async function withWorkspace(work) {
+  return navigator.locks ? navigator.locks.request(workspaceLock,work) : work();
+}
+
+function commit(action, change, id = state.activeId) {
+  if (!storageAvailable) return;
+  const expected = state;
+  const runId = workspace?.runId;
+  return withWorkspace(()=>{
+    const model = readWorkspace();
+    const before = syncTerminal(model);
+    if (!model || !authorized(before) || runId !== model.runId || before.revision !== expected.revision ||
+        before.activeId !== expected.activeId || before.tasks[id]?.status !== expected.tasks[id]?.status) {
+      refresh();
+      return;
+    }
+    const after = structuredClone(before);
+    after.message = null;
+    change(after,after.tasks[id],model);
+    const task = after.tasks[id];
+    const issue = after.message?.code ? after.message : null;
+    const entry = record(before,after,action,before.tasks[id],task,issue);
+    publish(model,before,after,entry,task);
+    saveState(model,after);
+  }).catch(storageFailed);
+}
+
+function storageFailed() {
+  storageAvailable = false;
+  storageError.textContent = "Не удалось сохранить действие. После восстановления хранилища снова откройте файл.";
+  render();
+}
+
+function saveState(model, after) {
+  after.revision++;
+  model.warehouse = after;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(model));
+  } catch {
+    storageFailed();
+    return;
+  }
+  storageAvailable = true;
+  storageError.textContent = "";
+  workspace = model;
+  state = after;
+  render();
+  return true;
+}
+
+const sharedSteps = { barcode:"product", mark:"mark", verify:"verify", confirm:"confirmed", send:"confirmed", reconcile:"reconcile" };
+const sharedStatus = { ready:"assigned", active:"working", deferred:"deferred", done:"done", canceled:"returned" };
+
+function publish(model,before,after,entry,task) {
+  const sheet = sheetOf(model,after.number);
+  const row = sheet?.rows.find(item=>item.code===task?.code);
+  const previous = row?.status;
+  let text = entry.action;
+  let priority;
+  let progress = false;
+  if (sheet && before.number !== after.number && !sheet.started) {
+    sheet.started = true;
+    text = "ТСД открыл лист №"+sheet.number+". Сборка началась.";
+    progress = true;
+  }
+  if (row && sharedStatus[task.status]) {
+    const next = sharedStatus[task.status];
+    const order = model.orders.find(item=>item.id===row.id);
+    progress = previous !== next || (next === "working" && row.warehouseStep !== sharedSteps[task.phase]);
+    row.status = next;
+    row.reason = next === "returned" ? task.reason : "";
+    row.warehouseStep = sharedSteps[task.phase];
+    if (next === "done") row.transmitted = true;
+    if (next === "returned" && previous !== next) {
+      order.returned = row.reason;
+      priority = "attention";
+      text = "Кладовщик отменил задание №"+task.order+" · "+row.reason+". Лист №"+sheet.number+".";
+    } else if (previous === "returned" && next !== previous) {
+      order.returned = "";
+      for (const item of model.feed) {
+        if (item.priority === "attention" && item.list === sheet.number && item.id === row.id) delete item.priority;
+      }
+      text = "Кладовщик отменил прекращение задания №"+task.order+". Лист №"+sheet.number+".";
+    } else {
+      text += ". Отправление №"+task.order+" · "+row.code+".";
+    }
+  }
+  if (progress || entry.error || entry.action.startsWith("Повторить печать")) {
+    model.journal.push({time:entry.time,who:"ТСД · стол 1",action:entry.action,
+      id:row?.id,posting:task?.order,list:sheet?.number,box:entry.box,before:entry.before,after:entry.after,
+      detail:entry.error ? entry.result : text,error:entry.error,external:entry.command});
+  }
+  if (progress) model.feed.push({time:entry.time,text,priority,id:row?.id,list:sheet.number});
+}
+
+function reject(model, kind, hint, tone = "error") {
+  const [code, title] = mistakes[kind];
+  model.message = { code, title, hint, tone };
+}
+
+function say(model, title, hint = "") {
+  model.message = { title, hint, tone: "success" };
+}
+
+function saveStep(task) {
+  task.history.push({ phase: task.phase, marks: [...task.marks], unreadable: task.unreadable });
+}
+
+function undoStep() {
+  commit("Откат последнего шага", (model, task) => {
+    const saved = task.history.pop();
+    if (saved) {
+      Object.assign(task, saved);
+      model.phase = task.phase;
+      say(model, "Последний шаг отменён");
+    } else {
+      model.phase = "queue";
+      model.activeId = null;
+      task.status = task.statusBeforeScan;
+      say(model, "Выбор задания отменён");
+    }
+  });
+}
+
+function scanTask(id) {
+  commit("Скан кода задания", (model, task) => {
+    if (task.status === "done") {
+      reject(model, "complete", "Отсканируйте другую строку листа.");
+    } else if (terminal(task)) {
+      reject(model, "canceled", "Отсканируйте другую строку листа.");
+    } else {
+      model.queueHistory = model.queueHistory.filter(entry => entry.id !== id);
+      model.activeId = id;
+      model.phase = task.phase;
+      task.statusBeforeScan = task.status;
+      task.status = "active";
+    }
+  }, id);
+}
+
+function updateStage(model, task, next) {
+  task.phase = next;
+  model.phase = next;
+}
+
+function barcodeAccepted() {
+  commit("Верный товарный штрихкод", (model, task) => {
+    saveStep(task);
+    task.unreadable = 0;
+    updateStage(model, task, "mark");
+  });
+}
+
+function acceptMark(model, task) {
+  task.marks = ["DEMO-" + task.order + "-BOX-1"];
+  task.unreadable = 0;
+  sendTask(model, task);
+}
+
+function replaceBox() {
+  commit("Замена коробки", (model, task) => {
+    saveStep(task);
+    task.unreadable = 0;
+    updateStage(model, task, "barcode");
+  });
+}
+
+function leaveTask(model, task, status) {
+  model.queueHistory.push({
+    id: task.id, index: model.queue.indexOf(task.id), status: task.statusBeforeScan,
+    phase: task.phase, reason: task.reason,
+  });
+  task.status = status;
+  model.queue = model.queue.filter(id => id !== task.id);
+  model.queue.push(task.id);
+  model.activeId = null;
+  model.dialog = null;
+  model.phase = "queue";
+}
+
+function deferTask() {
+  commit("Отложить задание", (model, task) => {
+    leaveTask(model, task, "deferred");
+    say(model, "Задание отложено", "Оно перенесено в конец очереди.");
+  });
+}
+
+function cancelTask(reason) {
+  commit("Прекратить выполнение", (model, task) => {
+    leaveTask(model, task, "canceled");
+    task.reason = reason;
+    say(model, "Задание отменено", reason + ". Уведомление появилось у менеджера.");
+  });
+}
+
+function undoQueue() {
+  const previous = state.queueHistory.at(-1);
+  commit("Откат действия с заданием", (model, task, shared) => {
+    const order = shared.orders.find(item=>item.id===task.product.id);
+    const reissued = shared.lists.some(list=>list.number>model.number && list.rows.some(row=>row.id===order.id));
+    if (task.status === "canceled" && (order.approved || reissued || order.returned !== task.reason)) {
+      reject(model,"canceled","Задание уже обработано менеджером. Используйте новый сборочный лист.");
+      return;
+    }
+    model.queueHistory.pop();
+    model.queue = model.queue.filter(id => id !== task.id);
+    model.queue.splice(previous.index, 0, task.id);
+    task.status = previous.status;
+    task.reason = previous.reason;
+    task.phase = previous.phase;
+    say(model, "Задание возвращено в очередь");
+  }, previous.id);
+}
+
+function sendTask(model, task) {
+  task.command = { id: "DEMO-" + task.order, marks: [...task.marks], accepted: false, response:model.nextResponse || "" };
+  model.nextResponse = "";
+  updateStage(model, task, "send");
+  say(model, "Код маркировки проверен", "Запрашиваем этикетку у маркетплейса.");
+}
+
+function labelFor(model, task, copies = 1) {
+  return {
+    id:"LABEL-"+task.code, order:task.order, product:task.product.oneName,
+    list:model.number, row:task.code, copies,
+  };
+}
+
+function acceptRemote(model, task) {
+  const label = labelFor(model, task);
+  if (!model.labels.some(item => item.id === label.id)) model.labels.push(label);
+  task.command.accepted = true;
+  task.history = [];
+  task.status = "done";
+  task.phase = "printed";
+  model.activeId = null;
+  model.phase = Object.values(model.tasks).every(terminal) ? "closed" : "queue";
+  say(model, "Этикетка №" + task.order + " отправлена на печать",
+    "Возьмите этикетку и наклейте на проверенную коробку.");
+}
+
+function disconnect(model, task, accepted = false) {
+  if (task?.phase === "send") {
+    task.command.accepted = accepted;
+    updateStage(model, task, "reconcile");
+  }
+  model.offline = true;
+}
+
+function restore() {
+  commit(state.poweredOff ? "Повторный вход после выключения" : "Связь восстановлена", (model, task) => {
+    model.offline = false;
+    model.poweredOff = false;
+    if (task?.phase === "reconcile") {
+      if (task.command.accepted) {
+        acceptRemote(model, task);
+      } else {
+        updateStage(model, task, "confirm");
+        say(model, "Маркетплейс не принял операцию", "Сверка завершена. Можно повторить отправку.");
+      }
+      return;
+    }
+    say(model, "Продолжите с сохранённого шага");
+  });
+}
+
+function powerOff() {
+  commit("Выключение ТСД в симуляции", (model, task) => {
+    model.poweredOff = true;
+    if (task?.phase === "send") updateStage(model, task, "reconcile");
+  });
+}
+
+function reprint(id) {
+  commit("Повторить печать "+id, (model,task,shared) => {
+    const label = model.labels.find(item => item.id === id);
+    if (!canPrint(shared,label)) {
+      reject(model,"canceled","Этикетка для этого отправления больше недоступна.");
+      return;
+    }
+    label.copies++;
+    say(model, "Этикетка №" + label.order + " повторно отправлена на печать",
+      "Используйте её для той же коробки.");
+  }, null);
+}
+
+function closeList() {
+  commit("Закрыть лист", model => {
+    if (Object.values(model.tasks).every(terminal)) {
+      model.phase = "closed";
+    } else {
+      reject(model, "openTasks", "Выполните оставшиеся задания или прекратите их с подтверждением причины.");
+    }
+  });
+}
+
+function openSheet(number) {
+  commit("Скан кода сборочного листа", (model,task,shared) => {
+    const list = sheetOf(shared,number);
+    if (!list?.rows.some(row=>openStatuses.includes(row.status))) {
+      reject(model,"unknown","Лист снят с работы или все его задания уже обработаны.");
+      return;
+    }
+    Object.assign(model,loadSheet(list));
+    say(model,"Лист №"+number+" открыт","Отсканируйте код задания на листе.");
+  }, null);
+}
+
+function nextList() {
+  commit("Вернуться к списку листов", model => {
+    Object.assign(model,emptySheet());
+  }, null);
+}
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(label, action, className) {
+  const node = el("button", label, className);
+  node.type = "button";
+  node.disabled = !storageAvailable;
+  node.addEventListener("click", action);
+  return node;
+}
+
+function listButtons(parent, buttons) {
+  const container = el("div", "", "buttons");
+  container.append(...buttons);
+  parent.append(container);
+}
+
+function eventGroup(title, buttons) {
+  const section = el("section", "", "events");
+  section.append(el("h3", title));
+  listButtons(section, buttons);
+  events.append(section);
+}
+
+function errorButton(label, kind, hint) {
+  return button(label, () => commit(label, model => reject(model, kind, hint)), "danger");
+}
+
+function wrongType(expected) {
+  return errorButton("Код другого типа", "type", "Отсканируйте " + expected + ".");
+}
+
+function messageBox(message) {
+  const box = el("div", "", message.tone);
+  box.append(el("strong", message.title, "feedback-title"));
+  if (message.hint) box.append(el("p", message.hint));
+  return box;
+}
+
+function taskContext(task) {
+  const product = task.product;
+  const box = el("div", "", "context");
+  box.innerHTML = `<svg class="bike" viewBox="0 0 100 59" role="img" aria-label="Схематичный велосипед"><rect width="100" height="59" rx="7" fill="#e8eff3"/><g fill="none" stroke="#344250" stroke-width="2.2"><circle cx="23" cy="39" r="13"/><circle cx="76" cy="39" r="13"/><path d="M38 21l-3-8m-6 0h12m23 7-2-8h9m-23 28 7 7h5"/></g><path d="M23 39 38 21 64 20 48 40Z M38 21 48 40 M64 20 76 39" fill="none" stroke="${product.color}" stroke-width="2.5" stroke-linejoin="round"/><circle cx="48" cy="40" r="3" fill="#344250"/></svg>`;
+  const details = el("div");
+  details.append(el("strong", product.oneName), el("p", "Артикул 1С " + product.oneArticle),
+    el("p", "Артикул маркетплейса " + product.ozonArticle),
+    el("p", "Отправление №" + task.order + " · " + state.delivery, "meta"));
+  box.append(details);
+  return box;
+}
+
+function taskStatus(task) {
+  if (task.status === "canceled") return "Отменено кладовщиком · " + task.reason;
+  if (task.status === "marketCanceled") return "Отменено маркетплейсом";
+  if (task.status === "withdrawn") return "Снято с листа";
+  if (task.status === "done") return "Выполнено";
+  if (task.status === "deferred") return "Отложено";
+  return "К сборке · 1 шт.";
+}
+
+function renderQueue() {
+  const queue = el("ul", "", "queue");
+  for (const id of state.queue) {
+    const task = state.tasks[id];
+    const item = el("li");
+    item.append(el("strong", task.code+" · "+task.product.oneName), el("small", taskStatus(task)));
+    queue.append(item);
+  }
+  screen.append(queue);
+  const actions = [];
+  if (state.queueHistory.length) actions.push(button("Отменить последнее отложение или прекращение", undoQueue));
+  actions.push(button("Закрыть лист", closeList));
+  listButtons(screen, actions);
+  eventGroup("Сканирование кода строки", [
+    ...state.queue.map(id => {
+      const task = state.tasks[id];
+      return button("Сканировать строку " + task.code + " · №" + task.order, () => scanTask(id), terminal(task) ? "" : "primary");
+    }),
+    wrongType("код задания на листе"),
+    errorButton("Код неизвестного задания", "unknown", "Отсканируйте строку текущего сборочного листа."),
+  ]);
+}
+
+function renderTaskControls(task) {
+  const canChange = !task.command?.accepted && !["send", "reconcile"].includes(task.phase);
+  if (!canChange) return;
+  const actions = [
+    button("Отменить последний шаг", undoStep),
+    button("Отложить задание", deferTask),
+    button("Прекратить выполнение", () => commit("Открыть причины отмены", model => { model.dialog = "cancel"; }), "danger"),
+  ];
+  if (task.phase === "mark" && (task.unreadable >= 2 || (state.message?.code && state.message.code !== "SCAN_TYPE"))) {
+    actions.unshift(button("Проверить другую коробку", replaceBox));
+  }
+  listButtons(screen, actions);
+}
+
+function renderMark() {
+  const task = current();
+  if (task.unreadable >= 2) {
+    screen.append(el("p", "Марка повторно не считалась. Отложите задание или проверьте другую коробку."));
+    return;
+  }
+  screen.append(el("p", "Считайте Data Matrix с той же коробки."));
+  eventGroup("Результат скана маркировки", [
+    button("Верный Data Matrix", () => commit("Верный Data Matrix", acceptMark), "primary"),
+    errorButton("Марка от другого товара", "wrongMark", "Возьмите подходящую коробку. Начните с её товарного штрихкода."),
+    errorButton("Код уже закреплён или отправлен", "duplicateMark", "Возьмите другой экземпляр или отложите задание."),
+    errorButton("Код принадлежит другому юрлицу", "entity", "Проверьте коробку для ООО «Пример» или отложите задание."),
+    button("Марка отсутствует или не читается", () => commit("Марка не считалась", (model, task) => {
+      task.unreadable += 1;
+      reject(model, "unreadable", task.unreadable === 1 ? "Попробуйте пересканировать эту марку." : "Ошибка повторилась. Отложите задание или проверьте другую коробку.");
+    }), "danger"),
+    button("Статус или принадлежность не подтверждены", () => commit("Реестр не подтвердил марку", (model, task) => {
+      saveStep(task);
+      updateStage(model, task, "verify");
+      reject(model, "verify", "Продолжить можно после подтверждения статуса и принадлежности.", "notice");
+    }), "danger"),
+    wrongType("Data Matrix на коробке"),
+  ]);
+}
+
+function renderCancellation(task) {
+  screen.append(taskContext(task));
+  const options = el("fieldset");
+  options.append(el("legend", "Причина прекращения"));
+  let reason = "";
+  const confirm = button("Подтвердить прекращение", () => cancelTask(reason), "danger");
+  confirm.disabled = true;
+  for (const title of ["Товар не найден", "Брак"]) {
+    const field = document.createElement("input");
+    field.type = "radio";
+    field.name = "reason";
+    field.disabled = !storageAvailable;
+    field.addEventListener("change", () => {
+      reason = title;
+      confirm.disabled = !storageAvailable;
+    });
+    const label = el("label");
+    label.append(field, el("span", title));
+    options.append(label);
+  }
+  screen.append(options);
+  listButtons(screen, [confirm,
+    button("Вернуться к заданию", () => commit("Закрыть без отмены", model => { model.dialog = null; })),
+  ]);
+}
+
+function canPrint(model,label) {
+  return sheetOf(model,label.list)?.rows.some(row=>row.code===label.row && row.status==="done");
+}
+
+function renderPrintHistory() {
+  const labels = state.labels.filter(label=>canPrint(workspace,label));
+  if (!labels.length) return;
+  const newest = labels.at(-1);
+  const previous = labels.slice(0,-1).reverse();
+  screen.append(button("Перепечатать последнюю этикетку · №"+newest.order, () => reprint(newest.id)));
+  if (!previous.length) return;
+  const details = el("details","","print-history");
+  details.append(el("summary","Перепечатать более раннюю этикетку"));
+  listButtons(details,previous.map(label => button("№"+label.order+" · "+label.product+" · лист №"+label.list, () => reprint(label.id))));
+  screen.append(details);
+}
+
+function renderActive(task) {
+  screen.append(taskContext(task));
+  switch (task.phase) {
+    case "barcode":
+      screen.append(el("p", "Отсканируйте товарный штрихкод на коробке."));
+      eventGroup("Результат скана товара", [
+        button("Верный товарный штрихкод", barcodeAccepted, "primary"),
+        errorButton("Неверный товарный штрихкод", "mismatch", "Сверьте строку на листе и коробку. Повторите скан правильного товара."),
+        errorButton("Неверный вариант или цвет", "variant", "Возьмите правильный вариант и повторите скан."),
+        wrongType("товарный штрихкод на коробке"),
+      ]);
+      break;
+    case "mark":
+      renderMark();
+      break;
+    case "verify":
+      screen.append(el("p", "Маркировка ожидает проверки. Подтверждение задания пока недоступно."));
+      eventGroup("Ответ на проверку марки", [
+        button("Статус и принадлежность подтверждены", () => commit("Марка подтверждена после ожидания", acceptMark), "primary"),
+        button("Подтверждение ещё не получено", () => commit("Ожидание проверки", model => reject(model, "verify", "Дождитесь подтверждения или отложите задание.", "notice")), "danger"),
+      ]);
+      break;
+    case "confirm":
+      screen.append(el("p", "Маркировка уже считана. Отправьте сохранённые данные."));
+      listButtons(screen, [button("Отправить сохранённые данные", () => commit("Отправка после восстановления", sendTask), "primary")]);
+      break;
+    case "send":
+      screen.append(el("p", "Ожидаем ответ маркетплейса. После получения этикетка уйдёт на печать."));
+      break;
+  }
+  renderTaskControls(task);
+}
+
+function access() {
+  try { return JSON.parse(localStorage.getItem(accessKey)) || {allowed:true,revision:0}; }
+  catch { return {allowed:false,revision:0}; }
+}
+
+function authorized(model = state) {
+  const permissions=access();
+  return permissions.allowed && model.shift?.revision === permissions.revision;
+}
+
+function renderLogin() {
+  const permission=access();
+  screen.append(el("h2", "Вход на ТСД"));
+  if (!permission.allowed || state.shift) {
+    screen.append(messageBox({
+      title:"Авторизация отозвана",
+      hint:permission.allowed?"Войдите заново.":"Для входа менеджер должен восстановить доступ.",
+      tone:"error",
+    }));
+  } else if (state.message) {
+    screen.append(messageBox(state.message));
+  }
+  const form=el("form","","login-form");
+  const fields=[
+    ["Логин","login","text","username"],
+    ["ПИН-код","pin","password","off"],
+  ];
+  for (const [title,name,type,autocomplete] of fields) {
+    const label=el("label",title,"field");
+    const input=el("input");
+    Object.assign(input,{name,type,autocomplete,required:true,disabled:!permission.allowed || !storageAvailable});
+    if (name==="pin") input.inputMode="numeric";
+    label.append(input);
+    form.append(label);
+  }
+  form.append(el("small","Для показа: кладовщик / 1234","muted"));
+  const feedback=el("p","","login-feedback error");
+  feedback.setAttribute("role","alert");
+  const submit=el("button","Войти и открыть смену","primary");
+  submit.disabled=!permission.allowed || !storageAvailable;
+  form.append(feedback,submit);
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();
+    const credentials=new FormData(form);
+    const latest=access();
+    if (!latest.allowed) { render(); return; }
+    if (credentials.get("login").trim().toLowerCase()!==operator.login || credentials.get("pin")!==operator.pin) {
+      feedback.textContent="Неверный логин или ПИН-код.";
+      form.elements.pin.focus();
+      return;
+    }
+    submit.disabled=true;
+    try {
+      await withWorkspace(()=>{
+        const model=readWorkspace();
+        if (!model) {
+          feedback.textContent="Сначала откройте рабочий стол менеджера в том же профиле Chrome.";
+          return;
+        }
+        const permission=access();
+        if (!permission.allowed) { refresh(); return; }
+        const before=syncTerminal(model);
+        const next=structuredClone(before);
+        next.shift={revision:permission.revision};
+        next.message=null;
+        next.dialog=null;
+        record(before,next,"Вход и открытие смены",current(before),current(next),null);
+        saveState(model,next);
+      });
+    } catch {
+      storageFailed();
+    } finally {
+      submit.disabled=!storageAvailable;
+    }
+  });
+  screen.append(form);
+}
+
+function render() {
+  clearTimeout(responseTimer);
+  const task = current();
+  const signedIn = authorized();
+  const blocked = state.offline || state.poweredOff;
+  connection.textContent = !signedIn ? "Смена не открыта" : state.poweredOff ? "ТСД выключен" : state.offline ? "Нет связи" : "Смена открыта";
+  connection.className = "connection" + (signedIn && blocked ? " offline" : "");
+  shiftButton.hidden=!signedIn;
+  shiftButton.disabled=blocked || !storageAvailable;
+  simulationButton.hidden=!signedIn;
+  screen.replaceChildren();
+  events.replaceChildren();
+  simFeedback.replaceChildren();
+  if (!signedIn) {
+    if (simulation.open) simulation.close();
+    renderLogin();
+    return;
+  }
+  if (simulation.open && !blocked &&
+      (task?.phase==="send" || /^Этикетка №|^Маркетплейс отменил отправление/.test(state.message?.title || ""))) simulation.close();
+  if (state.message) simFeedback.append(messageBox(state.message));
+  if (state.phase !== "open" && state.phase !== "closed") {
+    const completed = Object.values(state.tasks).filter(terminal).length;
+    screen.append(el("p", "Лист №" + state.number + " · " + state.delivery + " · обработано " + completed + " из " + state.queue.length, "meta"));
+  }
+  const title = state.poweredOff ? "ТСД выключен" : state.offline ? "Нет связи" :
+    stages[state.dialog || stage(task, state)];
+  screen.append(el("h2", title));
+  if (state.message && !blocked) screen.append(messageBox(state.message));
+
+  if (blocked) {
+    screen.append(el("p", "Подтверждение, печать и отгрузка заблокированы. Прогресс сохранён."));
+    eventGroup("Восстановление", [button(state.poweredOff ? "Войти после выключения" : "Связь восстановлена", restore, "primary")]);
+  } else if (state.dialog === "cancel") {
+    renderCancellation(task);
+  } else if (task) {
+    renderActive(task);
+  } else if (state.phase === "open") {
+    const sheets=workspace?.lists.filter(list=>list.rows.some(row=>openStatuses.includes(row.status))) || [];
+    screen.append(el("p",sheets.length ? "Отсканируйте штрихкод выпущенного сборочного листа." :
+      "Нет листов к сборке. Лист появится здесь после выпуска менеджером."));
+    if (sheets.length) {
+      const available=el("ul","","queue");
+      for (const list of sheets) {
+        available.append(el("li","L"+list.number+" · "+(list.delivery || "FBS")+" · заданий к сборке "+
+          list.rows.filter(row=>openStatuses.includes(row.status)).length));
+      }
+      screen.append(available);
+    }
+    eventGroup("Сканирование листа", [
+      ...sheets.map(list=>button("Сканировать лист L"+list.number+" · "+(list.delivery || "FBS"),
+        ()=>openSheet(list.number),"primary")),
+      wrongType("штрихкод сборочного листа"),
+      errorButton("Код неизвестного листа", "unknown", "Проверьте номер листа и повторите скан."),
+    ]);
+  } else if (state.phase === "closed") {
+    screen.append(el("p", "Лист №" + state.number + " · " + state.delivery + " обработан."));
+    listButtons(screen,[button("К списку листов",nextList,"primary")]);
+  } else {
+    screen.append(el("p", "Отсканируйте код задания на листе."));
+    renderQueue();
+  }
+
+  if (!blocked && !task) renderPrintHistory();
+  if (!blocked && !state.dialog && state.phase !== "closed") {
+    eventGroup("Сбой и восстановление", [
+      button("Имитировать потерю связи", () => commit("Потеря связи", disconnect)),
+      button("Имитировать выключение ТСД", powerOff),
+    ]);
+    if (task && ["barcode","mark","verify","confirm"].includes(task.phase)) {
+      const responses = [
+        ["","Успешный ответ"],["not-accepted","Связь пропадёт до принятия"],
+        ["lost-reply","Связь пропадёт после принятия"],
+      ];
+      eventGroup("Ответ на следующую отправку", responses.map(([value,label]) => {
+        const selected = value === (state.nextResponse || "");
+        const control = button(label, () => commit("Подготовить имитацию ответа", model => {
+          model.nextResponse = value;
+          say(model, "Для следующей отправки выбрано «"+label+"»");
+        }), selected ? "primary" : "");
+        control.setAttribute("aria-pressed",String(selected));
+        return control;
+      }));
+    }
+  }
+  if (!blocked && storageAvailable && task?.phase === "send") {
+    responseTimer = setTimeout(() => {
+      const outcome = task.command.response;
+      if (outcome) {
+        commit("Связь потеряна при отправке", (model, active) => disconnect(model, active, outcome === "lost-reply"));
+      } else {
+        commit("Этикетка получена и отправлена на печать", acceptRemote);
+      }
+    }, 600);
+  }
+  simulationButton.disabled=!events.firstElementChild;
+  if (simulationButton.disabled && simulation.open) simulation.close();
+}
+
+simulationButton.addEventListener("click", () => simulation.showModal());
+shiftButton.addEventListener("click", () => {
+  if (!window.confirm("Закрыть смену? Прогресс заданий сохранится.")) return;
+  commit("Закрытие смены",model=>{
+    model.shift=null;
+    model.dialog=null;
+    say(model,"Смена закрыта","Прогресс сохранён. Войдите, чтобы продолжить работу.");
+  });
+});
+window.addEventListener("storage",event=>{
+  if (event.key===storageKey || event.key===accessKey) refresh();
+});
+
+refresh();
+</script>
+</body>
+</html>

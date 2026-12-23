@@ -1,0 +1,106 @@
+* { box-sizing: border-box }
+.shell { min-height: 100vh; display: grid; grid-template-columns: 238px minmax(0, 1fr) }
+.sidebar { position: sticky; top: 0; height: 100vh; background: #111d34; color: white; display: flex; flex-direction: column; padding: 27px 15px 16px }
+.brand { display: flex; align-items: center; gap: 12px }
+.sidebar .brand { margin: 0 11px 43px }
+.brand-icon, .avatar { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 12px; background: #315bdb; color: white }
+.brand strong { display: block; font-size: 19px; line-height: 1.1; letter-spacing: -.025em }
+.brand small { color: #64728a; font-size: 12px; letter-spacing: .12em; font-weight: 700 }
+.sidebar .brand small { color: #aebbd2 }
+nav { display: grid; gap: 5px }
+.sidebar .nav-item { width: 100%; justify-content: flex-start; color: #aebbd2; padding: 10px 13px; font-size: 14px; white-space: nowrap }
+.sidebar .nav-item:hover { background: #1b2b49; color: white }
+.sidebar .nav-item.active { background: #294dbd; color: white }
+.sidebar-bottom { display: flex; align-items: center; margin-top: auto; gap: 9px; padding: 15px 0 0; border-top: 1px solid #293650; font-size: 11px }
+.sidebar-bottom .avatar { width: 32px; height: 32px; border-radius: 9px; background: #2a3d60 }
+.sidebar-bottom small { display: block; color: #aebbd2 }
+.sidebar-bottom .MuiIconButton-root { color: #aebbd2; margin-left: auto }
+.topbar { height: 66px; padding: 0 30px; background: #fff; border-bottom: 1px solid #e8edf5; display: flex; align-items: center; justify-content: space-between; gap: 10px }
+.topbar-location { display: flex; align-items: center; gap: 10px; color: #59677e; font-weight: 700; font-size: 13px }
+.topbar .menu-toggle { display: none }
+.topbar .mode-chip { color: #5143ac; background: #eeebfc; font-weight: 700 }
+.mode-chip .MuiChip-icon { color: inherit; font-size: 17px }
+main { position: relative; max-width: 1540px; margin: auto; padding: 31px 30px 42px }
+.busy-indicator { position: absolute !important; inset: 0 0 auto }
+.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 24px }
+.page-heading p { margin-top: 7px; font-size: 14px }
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 21px }
+.metric { border: 1px solid #e7edf5; text-align: left; color: #18243b; cursor: pointer; display: grid; gap: 8px; padding: 17px; font: inherit; transition: border-color .15s, box-shadow .15s }
+.metric:hover { border-color: #9caef0; box-shadow: 0 4px 12px #2646850f }
+.metric-icon, .setting-icon { width: 39px; height: 39px; border-radius: 9px; display: grid; flex: none; place-items: center }
+.metric span { color: #59677e; font-size: 13px; font-weight: 700 }
+.metric strong { font-size: 29px; line-height: 1; letter-spacing: -.04em }
+.blue { background: #eaf0ff !important; color: #3158b3 !important }
+.purple { background: #eeebfc !important; color: #5f45b7 !important }
+.green { background: #e2f5ee !important; color: #146b55 !important }
+.amber { background: #fff3dc !important; color: #855318 !important }
+.red { background: #fdecec !important; color: #a43131 !important }
+.panel { border: 1px solid #e7edf5; overflow: hidden }
+.panel-header { min-height: 64px; display: flex; justify-content: space-between; align-items: center; padding: 13px 19px; gap: 10px; flex-wrap: wrap }
+.toolbar { justify-content: flex-start }
+
+ .warehouse-grid { min-width: 675px }
+.MuiTableHead-root { background: #f7f9fd }
+.MuiTableCell-head { font-size: 12px !important; color: #59677e !important; font-weight: 700 !important }
+ .warehouse-grid td small { display: block; color: #59677e; margin-top: 3px; font-size: 11px }
+.status { font-weight: 700; font-size: 11px !important }
+.account-mark { display: inline-flex; align-items: center; justify-content: center; width: 23px; height: 22px; background: #eaf1ff; color: #255be6; border-radius: 5px; font-weight: 700; font-size: 10px; margin-right: 7px }
+.events { margin-top: 20px }
+.event { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 19px; border-top: 1px solid #eef2f8; font-size: 13px }
+.event time { margin-left: auto; color: #59677e }
+.event-dot { width: 7px; height: 7px; border-radius: 50%; background: #557ceb }
+.empty { padding: 18px 20px; margin: 0; color: #59677e; font-size: 14px }
+.settings-stack { display: grid; gap: 18px }
+.setting { display: flex; align-items: start; gap: 13px; padding: 18px }
+.setting-text { flex: 1 }
+.setting-text p { font-size: 14px; margin: 4px 0 8px }
+.setting code { overflow-wrap: anywhere; color: #43516c; font-size: 12px }
+.setting .MuiFormControlLabel-root { margin: 0 }
+.form { display: grid; gap: 14px; padding-top: 9px }
+.login { min-height: 100vh; display: grid; place-items: center; padding: 16px; background: radial-gradient(ellipse at top, #e4ecff, #f5f7fb 63%) }
+.login-card { width: min(100%, 430px); border: 1px solid #e1e8f4; padding: 32px }
+.login-card .brand { margin-bottom: 24px }
+.login-card p { margin: 8px 0 15px }
+.print-sheet section { padding: 10px 0; border-top: 1px solid #e7edf5; break-inside: avoid }
+.print-sheet h1 { font-size: 18px }
+.print-sheet h2 { font-size: 15px; margin-bottom: 2px }
+.print-sheet p { font-size: 13px; margin: 4px 0 }
+.print-only { display: none }
+@media (max-width: 960px) {
+    .shell { grid-template-columns: 195px minmax(0, 1fr) }
+    main { padding: 24px 18px }
+    .topbar { padding: 0 18px }
+    .metrics { grid-template-columns: repeat(2, 1fr) }
+}
+@media (max-width: 665px) {
+    .shell { display: block }
+    .topbar .menu-toggle { display: inline-flex }
+    .sidebar { display: none; position: fixed; top: 65px; bottom: 0; height: auto; left: 0; width: 230px; z-index: 20 }
+    .sidebar.open { display: flex }
+    .sidebar .brand, .topbar-location > svg { display: none }
+    .topbar { padding: 0 10px }
+    .setting { flex-wrap: wrap }
+    .setting-text { min-width: 65% }
+}
+@media print {
+    body { overflow: visible !important; background: white !important }
+    .shell, .MuiDialog-root, .MuiSnackbar-root { display: none !important }
+    .print-only { display: block }
+}
+
+.warehouse-grid td { padding: 11px 12px; font-size: 13px; overflow-wrap: anywhere; min-width: 90px }
+.warehouse-grid td:first-child { min-width: 45px }
+.warehouse-grid th { padding: 10px 12px }
+.thumb { width: 70px; height: 50px; display: block; object-fit: contain }
+.blocked { display: block; color: #a43131 }
+.product-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px; margin-top: 16px }
+.print-sheet .warehouse-grid td:first-child { min-width: 140px }
+.print-sheet svg { max-width: 100%; height: auto }
+@page { size: A4 landscape; margin: 10mm }
+@media print {
+    .print-sheet .MuiTableContainer-root { overflow: visible }
+    .print-sheet tr { break-inside: avoid }
+    .print-sheet .warehouse-grid td, .print-sheet .warehouse-grid th { min-width: 0; font-size: 9pt !important; padding: 5px }
+    .print-sheet .warehouse-grid td:first-child { width: 42mm; min-width: 42mm }
+    .print-sheet .warehouse-grid td small { color: black; font-size: 8pt }
+}

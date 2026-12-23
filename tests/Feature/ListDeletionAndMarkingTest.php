@@ -1,0 +1,132 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class ListDeletionAndMarkingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['wms.demo' => true]);
+        $this->seed();
+        $this->actingAs(User::factory()->create(['role' => 'manager']));
+    }
+
+    public function test_deletion_releases_orders_and_the_terminal_detects_the_removed_list(): void
+    {
+        $number = $this->postJson('/wms/lists', ['ids' => [1, 2]])->assertOk()->json('number');
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.can_delete', true);
+        $this->deleteJson('/wms/lists/'.$number)->assertOk();
+        $this->getJson('/wms/workspace')->assertJsonCount(0, 'lists');
+        $this->assertDatabaseHas('shipments', ['id' => 1, 'status' => 'new', 'list_id' => null]);
+        $this->assertDatabaseHas('shipments', ['id' => 2, 'status' => 'new', 'list_id' => null]);
+        $this->postJson('/wms/lists', ['ids' => [1, 2]])->assertOk();
+        $token = $this->terminalToken();
+        $this->getJson("/api/v1/tsd/lists/{$number}", ['Authorization' => 'Bearer '.$token])->assertStatus(410);
+        $this->postJson('/api/v1/tsd/events', [
+            'id' => Str::uuid()->toString(), 'shipment_id' => 1, 'row_code' => "L{$number}-1", 'event' => 'working',
+        ], ['Authorization' => 'Bearer '.$token])->assertConflict();
+    }
+
+    public function test_a_list_with_started_orders_cannot_be_deleted(): void
+    {
+        $number = $this->postJson('/wms/lists', ['ids' => [1, 2]])->assertOk()->json('number');
+        $this->postJson('/api/v1/tsd/events', [
+            'id' => Str::uuid()->toString(), 'shipment_id' => 1, 'row_code' => "L{$number}-1", 'event' => 'working',
+        ], ['Authorization' => 'Bearer '.$this->terminalToken()])->assertOk();
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.can_delete', false);
+        $this->deleteJson('/wms/lists/'.$number)->assertConflict();
+        $this->assertDatabaseHas('picking_lists', ['id' => $number, 'deleted_at' => null]);
+        $this->assertDatabaseHas('shipments', ['id' => 2, 'list_id' => $number, 'status' => 'assigned']);
+    }
+
+    public function test_marking_keys_are_independent_encrypted_and_omitted_from_responses(): void
+    {
+        $first = ['inn' => '0123456789', 'name' => 'ООО Первое', 'api_key' => 'first-secret'];
+        $second = ['inn' => '1123456789', 'name' => 'ООО Второе', 'api_key' => 'second-secret'];
+        $this->postJson('/wms/marking-accounts', $first)->assertOk();
+        $this->postJson('/wms/marking-accounts', $second)->assertOk();
+        $this->postJson('/wms/marking-accounts', $first)->assertUnprocessable();
+        $firstAccount = DB::table('marking_accounts')->where('inn', $first['inn']);
+        $this->assertSame('first-secret', Crypt::decryptString($firstAccount->value('api_key')));
+        $url = '/wms/marking-accounts/'.$firstAccount->value('id');
+        $this->putJson($url, ['inn' => $first['inn'], 'name' => 'Новое название'])->assertOk();
+        $this->assertSame('first-secret', Crypt::decryptString($firstAccount->value('api_key')));
+        $this->putJson($url, array_replace($first, ['api_key' => 'new-secret']))->assertOk();
+        $this->assertSame('new-secret', Crypt::decryptString($firstAccount->value('api_key')));
+        $this->getJson('/wms/workspace')->assertJsonCount(2, 'marking_accounts')
+            ->assertJsonMissingPath('marking_accounts.0.api_key')->assertDontSee('new-secret')->assertDontSee('second-secret');
+    }
+
+    public function test_terminal_receives_product_card_details_from_the_issued_sheet(): void
+    {
+        DB::table('shipments')->where('id', 1)->update(['order_number' => '1700-01']);
+        $number = $this->postJson('/wms/lists', ['ids' => [1]])->assertOk()->json('number');
+        DB::table('marketplace_accounts')->where('id', 1)->update(['name' => 'Кабинет переименован']);
+
+        $this->getJson("/api/v1/tsd/lists/{$number}", ['Authorization' => 'Bearer '.$this->terminalToken()])
+            ->assertOk()
+            ->assertJsonPath('rows.0.account', 'Демо Ozon')
+            ->assertJsonPath('rows.0.entity', 'ООО «Пример А»')
+            ->assertJsonPath('rows.0.order_number', '1700-01')
+            ->assertJsonPath('rows.0.products.0.oneArticle', '222222')
+            ->assertJsonPath('rows.0.products.0.article', '111111')
+            ->assertJsonPath('rows.0.products.0.photo', '/bicycle.svg');
+    }
+
+    public function test_manager_can_reset_a_row_and_stale_terminal_events_are_rejected(): void
+    {
+        $number = $this->postJson('/wms/lists', ['ids' => [1]])->assertOk()->json('number');
+        $headers = ['Authorization' => 'Bearer '.$this->terminalToken()];
+        $working = [
+            'id' => Str::uuid()->toString(), 'shipment_id' => 1, 'row_code' => "L{$number}-1",
+            'event' => 'working', 'picking_revision' => 0,
+        ];
+        $this->postJson('/api/v1/tsd/events', $working, $headers)->assertOk();
+        $url = "/wms/lists/{$number}/rows/1/status";
+        $reset = ['status' => 'assigned', 'picking_revision' => 0, 'current_status' => 'working'];
+        $this->putJson($url, $reset)->assertOk()->assertJson(['status' => 'assigned', 'picking_revision' => 1]);
+        $this->putJson($url, $reset)->assertConflict();
+        $this->postJson('/api/v1/tsd/events', $working, $headers)->assertConflict();
+        $this->postJson('/api/v1/tsd/events', array_replace($working, [
+            'id' => Str::uuid()->toString(), 'event' => 'complete',
+            'scans' => [['barcode' => '2050000111111', 'mark' => '010205000011111121DEMO']],
+        ]), $headers)->assertConflict();
+        $this->deleteJson("/wms/lists/{$number}")->assertConflict();
+        $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertOk()
+            ->assertJsonPath('rows.0.status', 'assigned')->assertJsonPath('rows.0.picking_revision', 1);
+        $this->postJson('/api/v1/tsd/events', array_replace($working, [
+            'id' => Str::uuid()->toString(), 'picking_revision' => 1,
+        ]), $headers)->assertOk();
+        $this->putJson($url, ['status' => 'new', 'picking_revision' => 1, 'current_status' => 'working'])->assertOk();
+        $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertOk()->assertJsonCount(0, 'rows');
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.rows.0.status', 'withdrawn');
+        $this->assertDatabaseHas('shipments', ['id' => 1, 'list_id' => null, 'status' => 'new']);
+    }
+
+    public function test_manager_cannot_reset_a_completed_or_canceled_shipment(): void
+    {
+        $number = $this->postJson('/wms/lists', ['ids' => [1, 2]])->assertOk()->json('number');
+        foreach ([1 => 'done', 2 => 'canceled'] as $id => $status) {
+            DB::table('shipments')->where('id', $id)->update(['status' => $status]);
+            $this->putJson("/wms/lists/{$number}/rows/{$id}/status", [
+                'status' => 'assigned', 'picking_revision' => 0, 'current_status' => $status,
+            ])->assertConflict();
+        }
+    }
+
+    private function terminalToken(): string
+    {
+        return $this->postJson('/api/v1/tsd/login', ['email' => 'worker@kidmag.local', 'password' => '12345678'])
+            ->assertOk()->json('token');
+    }
+}
