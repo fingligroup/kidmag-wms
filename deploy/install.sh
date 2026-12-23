@@ -75,7 +75,11 @@ if [[ $mode == cron ]]; then
     rm -f -- "$state/request"
 else
     php_bin=$(command -v "${PHP_BIN:-php}") || fail 'Укажите путь к CLI PHP через PHP_BIN.'
-    composer_bin=$(command -v "${COMPOSER_BIN:-composer}") || fail 'Укажите путь к Composer через COMPOSER_BIN.'
+    composer_bin=${COMPOSER_BIN:-composer}
+    if [[ $composer_bin != /* ]]; then
+        composer_bin=$(command -v "$composer_bin") || fail 'Укажите путь к Composer через COMPOSER_BIN.'
+    fi
+    [[ -r $composer_bin ]] || fail 'Не удалось прочитать файл Composer.'
     dump_bin=$(command -v mariadb-dump || command -v mysqldump) || fail 'Установите клиент mariadb-dump или mysqldump.'
     command -v npm >/dev/null || fail 'Установите Node.js 22+ с npm.'
     node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 22 ? 1 : 0)' ||
@@ -154,7 +158,12 @@ mv storage .storage-template
 ln -s "$shared/storage" storage
 ln -s "$shared/.env" .env
 printf '%s\n' "$tag" > RELEASE
-"$php_bin" "$composer_bin" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+composer=("$composer_bin")
+if [[ $composer_bin == *.phar || $(head -c 5 "$composer_bin") == '<?php' || $(head -n 1 "$composer_bin") == '#!'*php* ]]; then
+    composer=("$php_bin" "$composer_bin")
+fi
+"${composer[@]}" install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+[[ -s vendor/autoload.php ]] || fail 'Composer не установил зависимости PHP.'
 npm ci --include=dev --no-audit --no-fund
 npm run build
 [[ -s public/build/manifest.json ]] || fail 'Не найдена сборка Vite.'
