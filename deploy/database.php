@@ -8,6 +8,11 @@ require __DIR__.'/../vendor/autoload.php';
 $app = require __DIR__.'/../bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
 
+set_exception_handler(static function (Throwable $exception): never {
+    fwrite(STDERR, $exception->getMessage().PHP_EOL);
+    exit(1);
+});
+
 if (
     ! $app->isProduction() || config('app.debug') || config('wms.demo')
     || ! config('wms.git_updates') || config('app.maintenance.driver') !== 'file'
