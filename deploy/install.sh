@@ -45,7 +45,7 @@ else
 fi
 
 exec 9<>"$state/lock"
-if ! flock --exclusive --nonblock 9; then
+if ! flock -xn 9; then
     [[ $mode == cron ]] && exit 0
     fail 'Установка или обновление уже запущены.'
 fi
@@ -188,7 +188,11 @@ else
     (cd "$current" && "$php_bin" artisan down --retry=60)
     [[ -f $shared/storage/framework/down ]] || fail 'Не удалось включить режим обслуживания.'
     exec 8<>"$state/traffic.lock"
-    flock --exclusive --timeout 120 8 || fail 'Активные запросы WMS не завершились за две минуты.'
+    deadline=$((SECONDS + 120))
+    until flock -xn 8; do
+        (( SECONDS < deadline )) || fail 'Активные запросы WMS не завершились за две минуты.'
+        sleep 1
+    done
     backup=$(mktemp "$shared/backups/$installed-$(date +%Y%m%d-%H%M%S)-XXXXXXXX.sql.tmp")
     backup_tmp=$backup
     (cd "$current" && "$php_bin" deploy/database.php backup "$dump_bin" "$shared/backups") > "$backup_tmp"
