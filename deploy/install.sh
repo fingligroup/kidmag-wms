@@ -31,7 +31,7 @@ if [[ $mode == install ]]; then
         "$shared/storage/app/private" "$shared/storage/app/public" "$shared/storage/logs" \
         "$shared/storage/framework/cache/data" "$shared/storage/framework/sessions" "$shared/storage/framework/views"
     mkdir -p "$root/releases"
-    touch "$state/lock"
+    touch "$state/lock" "$state/traffic.lock"
     if [[ ! -f $shared/.env ]]; then
         install -m 600 "$(dirname "$0")/production.env.example" "$shared/.env"
         printf 'Заполните %s и снова запустите ту же команду.\n' "$shared/.env"
@@ -178,6 +178,8 @@ else
     in_maintenance=1
     (cd "$current" && "$php_bin" artisan down --retry=60)
     [[ -f $shared/storage/framework/down ]] || fail 'Не удалось включить режим обслуживания.'
+    exec 8<>"$state/traffic.lock"
+    flock --exclusive --timeout 120 8 || fail 'Активные запросы WMS не завершились за две минуты.'
     backup=$(mktemp "$shared/backups/$installed-$(date +%Y%m%d-%H%M%S)-XXXXXXXX.sql.tmp")
     backup_tmp=$backup
     (cd "$current" && "$php_bin" deploy/database.php backup "$dump_bin" "$shared/backups") > "$backup_tmp"

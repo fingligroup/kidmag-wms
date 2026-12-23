@@ -16,6 +16,7 @@ class DeploymentTest extends TestCase
         $directory = $storage.'/app/deployment';
         File::ensureDirectoryExists($directory);
         touch($directory.'/lock');
+        touch($directory.'/traffic.lock');
         config(['wms.git_updates' => true]);
 
         try {
@@ -34,6 +35,14 @@ class DeploymentTest extends TestCase
             unlink($directory.'/request');
             file_put_contents($directory.'/status', 'running');
             $this->postJson('/wms/deployment')->assertConflict();
+
+            $traffic = fopen($directory.'/traffic.lock', 'r+');
+            flock($traffic, LOCK_EX);
+            try {
+                $this->getJson('/wms/deployment')->assertServiceUnavailable();
+            } finally {
+                fclose($traffic);
+            }
         } finally {
             File::deleteDirectory($storage);
         }
