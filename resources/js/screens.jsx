@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import Close from '@mui/icons-material/Close';
 import Add from '@mui/icons-material/Add';
 import PrintOutlined from '@mui/icons-material/PrintOutlined';
 import HistoryOutlined from '@mui/icons-material/HistoryOutlined';
@@ -52,7 +53,7 @@ function itemCells(order, draft = false) {
         <TableCell>{product.oneArticle || '—'}<small>{product.oneName || '—'}</small></TableCell>
         <TableCell>Ozon · {order.account}<small>{order.entity || '—'}</small></TableCell>
         <TableCell>{date(order.deadline)}</TableCell>
-        <TableCell>{draft ? <Status value={order.status} /> : product.variant || '—'}</TableCell>
+        {draft && <TableCell><Status value={order.status} /></TableCell>}
     </TableRow>);
 }
 
@@ -68,7 +69,7 @@ export function sheetPrint(list) {
             <p>Дата сборки {pickDate(list)}</p>
             <p>Тип доставки <strong>{deliveryLabel(list.delivery)}</strong></p>
         </div><Barcode value={'L' + list.id} /></div>
-        <Grid headers={['Код строки', 'Отправление', 'Изображение', 'Артикул маркетплейса', 'Артикул и название 1С', 'Кабинет и юрлицо', 'Срок отгрузки', 'Вариант']}>
+        <Grid headers={['Код строки', 'Отправление', 'Изображение', 'Артикул маркетплейса', 'Артикул и название 1С', 'Кабинет и юрлицо', 'Срок отгрузки']}>
             {list.rows.map(row => itemCells({ ...row, list_id: list.id }))}
         </Grid>
     </article>;
@@ -218,6 +219,15 @@ const deploymentMessages = {
     failed: 'Обновление прервано. Подробности в журнале на сервере.',
 };
 
+function DismissibleDialogTitle({ children, onClose }) {
+    return <DialogTitle component="div" sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+        <IconButton type="button" aria-label="Закрыть окно" onClick={onClose} sx={{ ml: -1, mt: -0.5 }}>
+            <Close />
+        </IconButton>
+        <span>{children}</span>
+    </DialogTitle>;
+}
+
 function DeploymentSettings({ api, busy, run }) {
     const [deployment, setDeployment] = useState(null);
     const [unavailable, setUnavailable] = useState(false);
@@ -263,7 +273,7 @@ function DeploymentSettings({ api, busy, run }) {
             onClick={() => setConfirm(true)}>Обновить из Git</Button>
         {deployment?.status === 'updated' && <Button onClick={() => location.reload()}>Обновить страницу</Button>}
         <Dialog open={confirm} onClose={() => setConfirm(false)}>
-            <DialogTitle>Запустить обновление WMS?</DialogTitle>
+            <DismissibleDialogTitle onClose={() => setConfirm(false)}>Запустить обновление WMS?</DismissibleDialogTitle>
             <DialogContent>На время применения обновления WMS и API терминалов могут стать недоступны.</DialogContent>
             <DialogActions>
                 <Button onClick={() => setConfirm(false)}>Отмена</Button>
@@ -282,6 +292,8 @@ function DeploymentSettings({ api, busy, run }) {
 export function Settings({ context: { workspace, api, setModal, busy, run, refresh, flash } }) {
     const catalog = workspace.catalog;
     const [url, setUrl] = useState(catalog.catalog_url);
+    const [orderSyncDraft, setOrderSyncDraft] = useState(null);
+    const orderSyncInterval = orderSyncDraft ?? workspace.orders_sync_interval;
     const changed = url.trim() !== catalog.catalog_url;
     return <div className="settings-stack">
         {workspace.git_updates && <DeploymentSettings api={api} busy={busy} run={run} />}
@@ -315,6 +327,23 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                             flash(enabled ? 'Журнал включён.' : 'Журнал выключен.');
                         });
                     }} />} />
+        </Paper>
+        <Paper className="panel" sx={{ p: 2.5 }}>
+            <Typography variant="h6" component="h2" sx={{ mb: 2 }}>Автообновление заказов</Typography>
+            <Box component="form" sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5 }} onSubmit={event => {
+                event.preventDefault();
+                run(async () => {
+                    await api('settings/order-sync', 'PUT', { interval: Number(orderSyncInterval) });
+                    await refresh();
+                    setOrderSyncDraft(null);
+                    flash('Интервал обновления заказов сохранён.');
+                });
+            }}>
+                <TextField required type="number" size="small" label="Интервал, минут" value={orderSyncInterval}
+                    onChange={event => setOrderSyncDraft(event.target.value)} slotProps={{ htmlInput: { min: 1, step: 1 } }} />
+                <Button type="submit" variant="outlined"
+                    disabled={busy || Number(orderSyncInterval) === workspace.orders_sync_interval}>Сохранить</Button>
+            </Box>
         </Paper>
         <Paper className="panel" sx={{ p: 2.5 }}>
             <Typography variant="h6" component="h2">Номенклатура 1С</Typography>
@@ -396,11 +425,12 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
 
     const detail = workspace.lists.find(list => list.id === modal?.detail);
     const statusEdit = modal?.statusEdit;
+    const dismiss = statusEdit ? () => setModal({ detail: statusEdit.listId }) : close;
     const draft = modal?.draft;
     const markingAccount = modal?.markingAccount;
     const worker = modal?.worker;
     const removeWorker = modal?.removeWorker;
-    return <Dialog open={Boolean(modal)} onClose={close} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order ? 'md' : 'sm'}>
+    return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order ? 'md' : 'sm'}>
         {statusEdit && <Box component="form" key={statusEdit.row.id} onSubmit={event => {
             event.preventDefault();
             const fields = Object.fromEntries(new FormData(event.currentTarget));
@@ -415,7 +445,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     : statusEdit.target === 'new' ? 'Отправление возвращено в очередь заказов.' : 'Состояние изменено.');
             });
         }}>
-            <DialogTitle>Состояние отправления №{statusEdit.row.posting}</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Состояние отправления №{statusEdit.row.posting}</DismissibleDialogTitle>
             <DialogContent><div className="form">
                 <Status value={statusEdit.row.status} />
                 <TextField select label="Новое состояние" value={statusEdit.target}
@@ -431,11 +461,11 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 </TextField>}
                 <Typography variant="body2" color="text.secondary">После синхронизации ТСД сбросит старые сканы этой строки.</Typography>
             </div></DialogContent>
-            <DialogActions><Button onClick={() => setModal({ detail: statusEdit.listId })}>Назад к листу</Button>
+            <DialogActions>
                 <Button type="submit" variant="contained" disabled={busy}>Сохранить</Button></DialogActions>
         </Box>}
         {modal?.removeList && <>
-            <DialogTitle>Удалить сборочный лист №{modal.removeList}?</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Удалить сборочный лист №{modal.removeList}?</DismissibleDialogTitle>
             <DialogContent>Заказы, ожидающие сборки, вернутся в очередь.</DialogContent>
             <DialogActions><Button onClick={close}>Отмена</Button>
                 <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
@@ -451,7 +481,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
         </>}
         {markingAccount && <Box component="form" onSubmit={event => save(event, fields => markingAccount.id
             ? api('marking-accounts/' + markingAccount.id, 'PUT', fields) : api('marking-accounts', 'POST', fields))}>
-            <DialogTitle>{markingAccount.id ? 'Редактировать учётную запись' : 'Добавить организацию или ИП'}</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>{markingAccount.id ? 'Редактировать учётную запись' : 'Добавить организацию или ИП'}</DismissibleDialogTitle>
             <DialogContent><div className="form">
                 <TextField required name="name" label="Организация или ИП" defaultValue={markingAccount.name} />
                 <TextField required name="inn" label="ИНН" defaultValue={markingAccount.inn}
@@ -461,18 +491,18 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     label={markingAccount.id ? 'Новый API-ключ' : 'API-ключ'}
                     helperText={markingAccount.id ? 'Оставьте поле пустым, чтобы сохранить ключ для текущего ИНН.' : ''} />
             </div></DialogContent>
-            <DialogActions><Button onClick={close}>Отмена</Button>
+            <DialogActions>
                 <Button type="submit" variant="contained" disabled={busy}>Сохранить</Button></DialogActions>
         </Box>}
         {draft && <>
-            <DialogTitle>Сборочный лист · черновик</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Сборочный лист · черновик</DismissibleDialogTitle>
             <DialogContent>
                 <p>Дата сборки {pickDate(draft)} · заказов {draft.rows.length} · {deliveryLabel(draft.delivery)}</p>
                 <Grid headers={['Отправление', 'Изображение', 'Артикул маркетплейса', 'Артикул и название 1С', 'Площадка и кабинет', 'Срок отгрузки', 'Состояние']}>
                     {draft.rows.map(row => itemCells(row, true))}
                 </Grid>
             </DialogContent>
-            <DialogActions><Button onClick={close}>Назад к заказам</Button>
+            <DialogActions>
                 <Button disabled={busy} variant="contained" onClick={() => run(async () => {
                     const result = await api('lists', 'POST', { ids: draft.rows.map(r => r.id), delivery: draft.delivery, pick_date: draft.pick_date });
                     await refresh();
@@ -482,7 +512,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 })}>Выпустить лист</Button></DialogActions>
         </>}
         {detail && <>
-            <DialogTitle>Лист №{detail.id} · версия 1</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Лист №{detail.id} · версия 1</DismissibleDialogTitle>
             <DialogContent>
                 <p>{deliveryLabel(detail.delivery)} · {pickDate(detail)}</p>
                 <Grid headers={['Отправление', 'Товар', 'Состояние', 'Причина', 'Действия']}>
@@ -496,20 +526,20 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     </TableRow>)}
                 </Grid>
             </DialogContent>
-            <DialogActions><Button onClick={close}>Назад</Button>
+            <DialogActions>
                 {detail.can_delete && <Button color="error" onClick={() => setModal({ removeList: detail.id })}>Удалить</Button>}
                 <Button variant="contained" onClick={() => setModal({ listId: detail.id })}>Печатная форма</Button></DialogActions>
         </>}
         {modal?.repeat && <>
-            <DialogTitle>Добавить ранее выданные · {modal.repeat}</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Добавить ранее выданные · {modal.repeat}</DismissibleDialogTitle>
             <DialogContent>
                 <p>В очередь можно вернуть отложенные отправления, заказы с проблемами и тестовые сборки.</p>
                 {workspace.orders.filter(r => r.delivery === modal.repeat && ['simulated', 'deferred', 'issue'].includes(r.status)).map(order =>
                     <Button key={order.id} onClick={() => setModal({ order })}>№{order.posting} · {order.account}</Button>)}
-            </DialogContent><DialogActions><Button onClick={close}>Закрыть</Button></DialogActions>
+            </DialogContent>
         </>}
         {modal?.remove && <>
-            <DialogTitle>Удалить кабинет «{modal.remove.name}»?</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Удалить кабинет «{modal.remove.name}»?</DismissibleDialogTitle>
             <DialogContent>Ключ будет удалён, обмен с Ozon прекратится. История заказов и листов сохранится.</DialogContent>
             <DialogActions><Button onClick={close}>Отмена</Button>
                 <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
@@ -520,11 +550,11 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 })}>Удалить</Button></DialogActions>
         </>}
         {print && <>
-            <DialogTitle>Печать сборочного листа</DialogTitle><DialogContent>{print}</DialogContent>
-            <DialogActions><Button onClick={close}>Закрыть</Button><Button startIcon={<PrintOutlined />} variant="contained" onClick={() => window.print()}>Печать</Button></DialogActions>
+            <DismissibleDialogTitle onClose={dismiss}>Печать сборочного листа</DismissibleDialogTitle><DialogContent>{print}</DialogContent>
+            <DialogActions><Button startIcon={<PrintOutlined />} variant="contained" onClick={() => window.print()}>Печать</Button></DialogActions>
         </>}
         {modal?.disableTest && <>
-            <DialogTitle>Выключить тестовый режим?</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Выключить тестовый режим?</DismissibleDialogTitle>
             <DialogContent>Новые операции будут выполняться в рабочем режиме. Запросы из журнала останутся в файле.</DialogContent>
             <DialogActions><Button onClick={close}>Оставить включённым</Button>
                 <Button variant="contained" disabled={busy} onClick={() => run(async () => {
@@ -532,7 +562,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 })}>Выключить</Button></DialogActions>
         </>}
         {modal?.account && <Box component="form" onSubmit={event => save(event, fields => modal.account.id ? api('accounts/' + modal.account.id, 'PUT', fields) : api('accounts', 'POST', fields))}>
-            <DialogTitle>{modal.account.id ? 'Редактировать кабинет Ozon' : 'Добавить кабинет Ozon'}</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>{modal.account.id ? 'Редактировать кабинет Ozon' : 'Добавить кабинет Ozon'}</DismissibleDialogTitle>
             <DialogContent><div className="form">
                 <TextField required name="name" label="Название кабинета" defaultValue={modal.account.name} />
                 <TextField required name="client_id" label="Client ID" defaultValue={modal.account.client_id} slotProps={{ input: { readOnly: modal.account.client_id === 'demo' } }} />
@@ -541,12 +571,12 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                         label={modal.account.id ? 'Новый API-ключ' : 'API-ключ'} autoComplete="new-password"
                         helperText={modal.account.id ? 'Оставьте поле пустым, чтобы сохранить текущий ключ.' : ''} />}
             </div></DialogContent>
-            <DialogActions><Button onClick={close}>Отмена</Button><Button disabled={busy} type="submit" variant="contained">Сохранить</Button></DialogActions>
+            <DialogActions><Button disabled={busy} type="submit" variant="contained">Сохранить</Button></DialogActions>
         </Box>}
         {worker && <Box component="form" key={worker.id ?? 'new-worker'} onSubmit={event => save(event, fields =>
             worker.id ? api('workers/' + worker.id, 'PUT', fields) : api('workers', 'POST', fields)
         )}>
-            <DialogTitle>{worker.id ? 'Редактировать кладовщика' : 'Добавить кладовщика'}</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>{worker.id ? 'Редактировать кладовщика' : 'Добавить кладовщика'}</DismissibleDialogTitle>
             <DialogContent><div className="form">
                 <TextField required name="name" label="Имя" defaultValue={worker.name ?? ''} slotProps={{ htmlInput: { maxLength: 100 } }} />
                 <TextField required name="email" type="email" label="Логин" defaultValue={worker.email ?? ''} slotProps={{ htmlInput: { maxLength: 254 } }} />
@@ -554,10 +584,10 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     autoComplete="new-password" slotProps={{ htmlInput: { minLength: 8, maxLength: 72 } }}
                     helperText={worker.id ? 'Оставьте поле пустым, чтобы сохранить пароль. После смены логина или пароля войдите в ТСД заново.' : ''} />
             </div></DialogContent>
-            <DialogActions><Button onClick={close}>Отмена</Button><Button disabled={busy} type="submit" variant="contained">Сохранить</Button></DialogActions>
+            <DialogActions><Button disabled={busy} type="submit" variant="contained">Сохранить</Button></DialogActions>
         </Box>}
         {removeWorker && <>
-            <DialogTitle>Удалить кладовщика «{removeWorker.name}»?</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Удалить кладовщика «{removeWorker.name}»?</DismissibleDialogTitle>
             <DialogContent>Доступ к ТСД по логину {removeWorker.email} будет закрыт. История сборки сохранится.</DialogContent>
             <DialogActions><Button onClick={close}>Отмена</Button>
                 <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
@@ -578,7 +608,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 }
                 return api('shipments/' + modal.order.id + '/barcodes', 'PUT', { codes, products });
             })}>
-            <DialogTitle>Отправление №{modal.order.posting}</DialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Отправление №{modal.order.posting}</DismissibleDialogTitle>
             <DialogContent><Status value={modal.order.status} />
                 {modal.order.issue && <p>{modal.order.issue}</p>}
                 <p>Ozon · {modal.order.account} · {modal.order.entity || 'Юрлицо не задано'} · {modal.order.delivery}</p>
@@ -594,12 +624,12 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     </div>
                 </div>)}
             </DialogContent>
-            <DialogActions><Button onClick={close}>Закрыть</Button>
+            {['new', 'simulated', 'deferred', 'issue'].includes(modal.order.status) && <DialogActions>
                 {modal.order.status === 'new' && <Button disabled={busy} type="submit" variant="contained">Сохранить</Button>}
                 {['simulated', 'deferred', 'issue'].includes(modal.order.status) && <Button disabled={busy} onClick={() => run(async () => {
                     await api('shipments/' + modal.order.id + '/reopen', 'POST'); await refresh(); close(); flash('Отправление возвращено в очередь.');
                 })}>Вернуть в очередь</Button>}
-            </DialogActions>
+            </DialogActions>}
         </Box>}
     </Dialog>;
 }

@@ -29,6 +29,7 @@ final class RecordManagerActivity
             'logout' => 'Выход из WMS',
             'settings' => 'Изменён тестовый режим',
             'journalSettings' => 'Изменена видимость журнала',
+            'orderSyncSettings' => 'Изменён интервал обновления заказов',
             'catalogSettings' => 'Изменён адрес каталога 1С',
             'catalogSync' => 'Обновлён каталог 1С',
             'account' => $id ? "Изменён кабинет Ozon #{$id}" : 'Добавлен кабинет Ozon',
@@ -48,6 +49,7 @@ final class RecordManagerActivity
             $details = match ($action) {
                 'settings' => ['Тестовый режим' => $data['test_mode'] ? 'Включён' : 'Выключен'],
                 'journalSettings' => ['Раздел «Журнал»' => $data['journal_enabled'] ? 'Включён' : 'Выключен'],
+                'orderSyncSettings' => ['Интервал в минутах' => $data['interval']],
                 'catalogSync' => ['Товаров' => $data['count']],
                 'account' => ['Кабинет' => $request->input('name')],
                 'markingAccount' => ['Организация или ИП' => $request->input('name')],

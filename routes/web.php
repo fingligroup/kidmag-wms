@@ -16,6 +16,7 @@ Route::prefix('wms')->middleware(RecordManagerActivity::class)->controller(Wareh
         Route::get('/workspace', 'workspace');
         Route::put('/settings', 'settings');
         Route::put('/settings/journal', 'journalSettings');
+        Route::put('/settings/order-sync', 'orderSyncSettings');
         Route::get('/journal', 'journal');
         Route::put('/catalog', 'catalogSettings');
         Route::post('/catalog/sync', 'catalogSync');

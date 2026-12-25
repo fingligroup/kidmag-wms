@@ -5,13 +5,13 @@ namespace App\Http\Controllers;
 use App\Services\Catalog;
 use App\Services\Journal;
 use App\Services\Marketplace;
+use App\Services\OrderSync;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -51,6 +51,7 @@ class WarehouseController extends Controller
             'user' => $request->user()->name,
             'test_mode' => $marketplace->testMode(),
             'journal_enabled' => $journal->enabled(),
+            'orders_sync_interval' => (int) DB::table('wms_settings')->where('id', 1)->value('orders_sync_interval'),
             'git_updates' => (bool) config('wms.git_updates'),
             'catalog' => DB::table('wms_settings')->where('id', 1)->first([
                 'catalog_url', 'catalog_synced_at', 'catalog_count', 'catalog_error',
@@ -101,6 +102,15 @@ class WarehouseController extends Controller
         DB::table('wms_settings')->where('id', 1)->update(['journal_enabled' => $enabled]);
 
         return ['journal_enabled' => $enabled];
+    }
+
+    public function orderSyncSettings(Request $request): array
+    {
+        $this->manager($request);
+        $interval = (int) $request->validate(['interval' => 'required|integer|min:1|max:2147483647'])['interval'];
+        DB::table('wms_settings')->where('id', 1)->update(['orders_sync_interval' => $interval]);
+
+        return ['interval' => $interval];
     }
 
     public function journal(Request $request, Journal $journal): array
@@ -423,146 +433,14 @@ class WarehouseController extends Controller
         });
     }
 
-    public function sync(Request $request, Marketplace $marketplace, Catalog $catalog): array
+    public function sync(Request $request, OrderSync $orders): array
     {
         $this->manager($request);
-        $accounts = DB::table('marketplace_accounts')->whereNull('deleted_at')->whereNotNull('api_key')->get();
-        abort_if($accounts->isEmpty(), 422, 'Добавьте кабинет Ozon в настройках.');
-        $updated = 0;
-        $errors = [];
-        foreach ($accounts as $account) {
-            $cabinet = DB::table('marketplace_accounts')->where('id', $account->id);
-            try {
-                $cursor = '';
-                $seen = [];
-                do {
-                    $response = $marketplace->shipments($account, $cursor);
-                    $page = $response['result'] ?? $response;
-                    foreach ($page['postings'] ?? [] as $posting) {
-                        $this->import($account, $posting);
-                        $updated++;
-                    }
-                    $cursor = ($page['has_next'] ?? false) ? ($page['cursor'] ?? '') : '';
-                    if ($cursor && isset($seen[$cursor])) {
-                        $errors[] = $account->name.': Ozon повторил курсор выгрузки.';
-                        break;
-                    }
-                    $seen[$cursor] = true;
-                } while ($cursor);
-                $cabinet->update(['synced_at' => now(), 'sync_error' => null]);
-                try {
-                    $this->refreshProductCards($account, $marketplace, $catalog);
-                } catch (Throwable $error) {
-                    report($error);
-                    $message = 'Карточки товаров не обновлены. Заказы загружены.';
-                    if (str_starts_with($error->getMessage(), 'Ozon HTTP ')) {
-                        $message .= ' '.$error->getMessage();
-                    }
-                    $cabinet->update(['sync_error' => $message]);
-                    $errors[] = $account->name.': '.$message;
-                }
-            } catch (Throwable $error) {
-                report($error);
-                $message = str_starts_with($error->getMessage(), 'Ozon HTTP ') ? $error->getMessage()
-                    : ($error instanceof \Illuminate\Http\Client\ConnectionException
-                        ? 'Ошибка соединения с Ozon. Проверьте сеть и сертификаты.' : 'Ошибка обработки данных Ozon.');
-                $cabinet->update(['sync_error' => $message]);
-                $errors[] = $account->name.': '.$message;
-            }
-        }
+        $result = $orders->run();
+        abort_if($result === null, 409, 'Обновление заказов уже выполняется.');
+        abort_if($result['no_accounts'] ?? false, 422, 'Добавьте кабинет Ozon в настройках.');
 
-        return ['updated' => $updated, 'errors' => $errors];
-    }
-
-    private function refreshProductCards(object $account, Marketplace $marketplace, Catalog $catalog): void
-    {
-        $orders = DB::table('shipments')->where('account_id', $account->id)->where('status', 'new');
-        $articles = (clone $orders)->pluck('products')->flatMap(
-            fn ($json) => array_column(json_decode($json, true, flags: JSON_THROW_ON_ERROR), 'article')
-        )->map(fn ($article) => trim((string) $article))->filter(fn ($article) => $article !== '')->unique()->values();
-
-        $cards = [];
-        foreach ($articles->chunk(1000) as $batch) {
-            foreach ($marketplace->productCards($account, $batch->values()->all()) as $item) {
-                if (!isset($item['offer_id'])) {
-                    continue;
-                }
-                $images = array_merge((array) ($item['primary_image'] ?? []), (array) ($item['images'] ?? []));
-                $photo = collect($images)->first(fn ($url) => is_string($url)
-                    && str_starts_with($url, 'https://') && filter_var($url, FILTER_VALIDATE_URL)) ?? '';
-                $barcodes = array_values(array_unique(array_filter($item['barcodes'] ?? [],
-                    fn ($value) => is_string($value) && trim($value) !== '')));
-                $cards[(string) $item['offer_id']] = ['barcodes' => array_map('trim', $barcodes), 'photo' => $photo];
-            }
-        }
-
-        if (!$cards) {
-            return;
-        }
-
-        (clone $orders)->select('id')->chunkById(100, function ($batch) use ($orders, $cards, $catalog) {
-            DB::transaction(function () use ($batch, $orders, $cards, $catalog) {
-                $rows = (clone $orders)->whereIn('id', $batch->pluck('id'))->orderBy('id')->lockForUpdate()->get();
-                foreach ($rows as $row) {
-                    $original = json_decode($row->products, true, flags: JSON_THROW_ON_ERROR);
-                    $products = $original;
-                    foreach ($products as &$product) {
-                        $article = trim((string) ($product['article'] ?? ''));
-                        if (isset($cards[$article])) {
-                            $product['ozon_card'] = $cards[$article];
-                        }
-                    }
-                    unset($product);
-                    $products = $catalog->enrich($products);
-                    if ($products !== $original) {
-                        (clone $orders)->where('id', $row->id)->update([
-                            'products' => json_encode($products, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-                            'updated_at' => now(),
-                        ]);
-                    }
-                }
-            }, 3);
-        });
-    }
-
-    private function import(object $account, array $posting): void
-    {
-        $query = DB::table('shipments')->where('account_id', $account->id)->where('posting', $posting['posting_number']);
-        $external = $posting['status'];
-        $orderNumber = $posting['order_number'] ?? null;
-        $existing = $query->first();
-        if ($existing) {
-            $patch = ['external_status' => $external, 'updated_at' => now()];
-            if ($orderNumber) {
-                $patch['order_number'] = $orderNumber;
-            }
-            if ($external === 'cancelled') {
-                $patch['status'] = 'canceled';
-            }
-            $query->update($patch);
-            return;
-        }
-        if ($external !== 'awaiting_packaging') {
-            return;
-        }
-        $products = array_map(fn (array $row) => [
-            'id' => $row['sku'], 'name' => $row['name'], 'category' => $row['category'] ?? '', 'article' => $row['offer_id'] ?? '',
-            'barcode' => '', 'gtin' => '', 'marked' => null, 'quantity' => $row['quantity'],
-        ], $posting['products'] ?? []);
-        if (!$products) {
-            return;
-        }
-        DB::table('shipments')->insertOrIgnore([
-            'account_id' => $account->id,
-            'posting' => $posting['posting_number'],
-            'order_number' => $orderNumber,
-            'external_status' => $external,
-            'delivery' => !empty($posting['is_real_fbs']) || !empty($posting['is_rfbs']) ? 'realFBS' : 'FBS',
-            'status' => 'new',
-            'products' => json_encode(app(Catalog::class)->enrich($products), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-            'deadline' => empty($posting['shipment_date']) ? null : Carbon::parse($posting['shipment_date'])->utc(),
-            'updated_at' => now(),
-        ]);
+        return $result;
     }
 
     private function manager(Request $request): void
