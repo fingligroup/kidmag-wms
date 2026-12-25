@@ -76,6 +76,7 @@ class WarehouseController extends Controller
             'accounts' => DB::table('marketplace_accounts')->whereNull('deleted_at')->orderBy('id')->get()->map(fn ($account) => [
                 'name' => $account->name, 'client_id' => $account->client_id, 'has_key' => $account->api_key !== null,
                 'id' => $account->id, 'entity' => $account->entity, 'synced_at' => $account->synced_at,
+                'marking_inn' => $account->marking_inn,
                 'sync_error' => $account->sync_error,
             ]),
             'workers' => DB::table('users')->where('role', 'worker')->whereNull('deleted_at')
@@ -159,6 +160,7 @@ class WarehouseController extends Controller
             'client_id' => $demo ? 'required|in:demo' : 'required|string|regex:/^[0-9]+$/|max:32',
             'name' => 'required|string|max:100',
             'entity' => 'nullable|string|max:180',
+            'marking_inn' => 'nullable|string|exists:marking_accounts,inn',
             'api_key' => $existing ? 'nullable|string|max:512' : 'required|string|max:512',
         ]);
         if ($existing && $existing->client_id !== $fields['client_id']) {
@@ -167,6 +169,9 @@ class WarehouseController extends Controller
             abort_unless($request->filled('api_key'), 422, 'Введите ключ для нового Client ID.');
         }
         $patch = ['name' => $fields['name'], 'entity' => $fields['entity'] ?? null, 'client_id' => $fields['client_id']];
+        if (array_key_exists('marking_inn', $fields)) {
+            $patch['marking_inn'] = $fields['marking_inn'];
+        }
         if (!$demo && $request->filled('api_key')) {
             $patch['api_key'] = Crypt::encryptString($fields['api_key']);
             $patch['sync_error'] = null;
@@ -188,7 +193,7 @@ class WarehouseController extends Controller
     public function deleteAccount(Request $request, int $id): array
     {
         $this->manager($request);
-        abort_if(DB::table('shipments')->where('account_id', $id)->whereIn('status', ['working', 'assigned'])->exists(),
+        abort_if(DB::table('shipments')->where('account_id', $id)->whereIn('status', ['working', 'assigned', 'deferred'])->exists(),
             409, 'Завершите сборку активных листов этого кабинета.');
         DB::table('marketplace_accounts')->where('id', $id)->update([
             'deleted_at' => now(), 'api_key' => null, 'sync_error' => null,

@@ -1,0 +1,135 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Services\Marketplace;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class TerminalFbsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const CIS = '010205000011111121SAMPLE-001';
+    private const URL = 'https://api-seller.ozon.ru';
+    private const INN = '123456789012';
+
+    public function test_deferred_row_can_be_resumed_and_test_completion_prints_without_ozon_writes(): void
+    {
+        $row = $this->assignedRow();
+        $this->fakeOwner();
+        Http::fake([self::URL.'/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']])]);
+
+        $this->event($row, 'deferred')->assertOk()->assertJsonPath('status', 'deferred');
+        $this->event($row, 'working')->assertOk()->assertJsonPath('status', 'working');
+        $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])->assertOk();
+        $this->event($row, 'complete', $this->scans())->assertOk()->assertJson([
+            'status' => 'simulated', 'marks_verified' => true,
+        ]);
+        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJson(['state' => 'test', 'posting' => '1701']);
+        $entry = json_decode(trim(file_get_contents(storage_path('logs/marketplace-test.log'))), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(self::CIS."\x1d91ABC", $entry['request']['body']['products'][0]['exemplars'][0]['marks'][0]['mark']);
+        Http::assertNotSent(fn ($request) => $request->url() === self::URL.'/v6/fbs/posting/product/exemplar/set');
+    }
+
+    public function test_another_owner_blocks_completion_and_printing(): void
+    {
+        $row = $this->assignedRow();
+        $this->fakeOwner('9999999999');
+        Http::fake([self::URL.'/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']])]);
+
+        $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
+            ->assertUnprocessable()->assertJsonPath('message', 'Единица №1. Код маркировки принадлежит другому юрлицу.');
+        $this->event($row, 'complete', $this->scans())->assertUnprocessable();
+        $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'assigned']);
+    }
+
+    public function test_live_completion_submits_exemplars_and_reuses_the_label_task_until_cancellation(): void
+    {
+        $row = $this->assignedRow();
+        app(Marketplace::class)->setTestMode(false);
+        $this->fakeOwner();
+        $productId = json_decode(DB::table('shipments')->where('id', $row['shipment_id'])->value('products'), true)[0]['id'];
+        Http::fake([
+            self::URL.'/v3/posting/fbs/get' => Http::sequence()
+                ->push(['result' => ['status' => 'awaiting_packaging']])
+                ->push(['result' => ['status' => 'awaiting_deliver']])
+                ->push(['result' => ['status' => 'awaiting_deliver']])
+                ->push(['result' => ['status' => 'awaiting_deliver']])
+                ->push(['result' => ['status' => 'cancelled']]),
+            self::URL.'/v6/fbs/posting/product/exemplar/create-or-get' => Http::response([
+                'products' => [['product_id' => $productId, 'exemplars' => [['exemplar_id' => 42, 'marks' => []]]]],
+            ]),
+            self::URL.'/v6/fbs/posting/product/exemplar/set' => Http::response(),
+            self::URL.'/v5/fbs/posting/product/exemplar/status' => Http::response(['status' => 'ship_available']),
+            self::URL.'/v4/posting/fbs/ship' => Http::response(['result' => ['1701']]),
+            self::URL.'/v3/posting/fbs/package-label/create' => Http::sequence()->push([
+                'tasks' => [['task_id' => 90, 'task_type' => 'big_label']],
+            ]),
+            self::URL.'/v2/posting/fbs/package-label/get' => Http::sequence()
+                ->push(['status' => ['code' => 'pending']])
+                ->push(['status' => ['code' => 'completed'], 'file_url' => 'https://example.test/label.pdf'])
+                ->push(['status' => ['code' => 'completed'], 'file_url' => 'https://example.test/label.pdf']),
+        ]);
+
+        $eventId = (string) Str::uuid();
+        $this->event($row, 'complete', $this->scans(), $eventId)->assertOk()->assertJsonPath('status', 'done');
+        $this->event($row, 'complete', $this->scans(), $eventId)->assertOk()->assertJsonPath('status', 'done');
+        Http::assertSent(fn ($request) => $request->url() === self::URL.'/v6/fbs/posting/product/exemplar/set'
+            && $request['products'][0]['exemplars'][0] === [
+                'exemplar_id' => 42, 'marks' => [['mark' => self::CIS."\x1d91ABC", 'mark_type' => 'mandatory_mark']],
+            ]);
+        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('state', 'pending');
+        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('pdf_url', 'https://example.test/label.pdf');
+        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('pdf_url', 'https://example.test/label.pdf');
+        $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'canceled']);
+    }
+
+    private function assignedRow(): array
+    {
+        config(['wms.demo' => true]);
+        $this->seed();
+        $token = $this->postJson('/api/v1/tsd/login', [
+            'email' => 'worker@kidmag.local', 'password' => '12345678',
+        ])->assertOk()->json('token');
+        $this->withToken($token);
+        $list = DB::table('picking_lists')->insertGetId(['created_at' => now()]);
+        $accountId = DB::table('marketplace_accounts')->where('client_id', 'demo')->value('id');
+        DB::table('marking_accounts')->insert(['inn' => self::INN, 'name' => 'Поставщик', 'api_key' => Crypt::encryptString('test-token')]);
+        DB::table('marketplace_accounts')->where('id', $accountId)->update([
+            'client_id' => '42', 'api_key' => Crypt::encryptString('ozon-token'), 'marking_inn' => self::INN,
+        ]);
+        $shipment = DB::table('shipments')->where('posting', '1701');
+        $shipment->update(['status' => 'assigned', 'list_id' => $list]);
+        $id = $shipment->value('id');
+        Http::preventStrayRequests();
+        return ['shipment_id' => $id, 'row_code' => "L{$list}-{$id}", 'picking_revision' => 0];
+    }
+
+    private function fakeOwner(string $inn = self::INN): void
+    {
+        Http::fake([config('wms.true_api_url').'/cises/info' => function ($request) use ($inn) {
+            $this->assertSame([self::CIS], $request->data());
+            $this->assertTrue($request->hasHeader('Authorization', 'Bearer test-token'));
+            return Http::response([['cisInfo' => ['requestedCis' => self::CIS, 'cis' => self::CIS, 'ownerInn' => $inn]]]);
+        }]);
+    }
+
+    private function scans(): array
+    {
+        return [['barcode' => '2050000111111', 'mark' => self::CIS."\x1d91ABC"]];
+    }
+
+    private function event(array $row, string $event, array $scans = [], ?string $id = null)
+    {
+        return $this->postJson('/api/v1/tsd/events', $row + [
+            'event' => $event, 'id' => $id ?? (string) Str::uuid(), 'scans' => $scans,
+        ]);
+    }
+}

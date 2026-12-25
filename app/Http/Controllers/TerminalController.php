@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\Journal;
+use App\Services\Marking;
 use App\Services\Marketplace;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,7 +13,7 @@ use Throwable;
 
 class TerminalController extends Controller
 {
-    public function __construct(private Journal $journal) {}
+    public function __construct(private Journal $journal, private Marking $marking) {}
 
     public function login(Request $request): array
     {
@@ -99,7 +100,8 @@ class TerminalController extends Controller
                 return json_decode($existing->result, true, flags: JSON_THROW_ON_ERROR);
             }
             abort_unless($row->list_id && $body['row_code'] === "L{$row->list_id}-{$row->id}", 409, 'Строка относится к другому листу.');
-            abort_unless(in_array($row->status, ['assigned', 'working'], true), 409, 'Статус отправления изменился. Обновите лист.');
+            $allowed = $body['event'] === 'working' ? ['assigned', 'working', 'deferred'] : ['assigned', 'working'];
+            abort_unless(in_array($row->status, $allowed, true), 409, 'Статус отправления изменился. Обновите лист.');
 
             $result = ['status' => $body['event']];
             $description = match ($body['event']) {
@@ -140,6 +142,7 @@ class TerminalController extends Controller
         $products = json_decode($row->products, true, flags: JSON_THROW_ON_ERROR);
         $scans = $body['scans'];
         $expected = [];
+        $codes = [];
         $marks = [];
         foreach ($products as $product) {
             abort_if(!$product['barcode'], 422, 'Менеджеру нужно заполнить товарный штрихкод.');
@@ -151,11 +154,13 @@ class TerminalController extends Controller
         foreach ($expected as $index => $product) {
             $scan = $scans[$index];
             abort_unless($scan['barcode'] === $product['barcode'], 422, 'Товарный штрихкод не совпадает.');
+            abort_if($product['marked'] === null, 422, 'Менеджеру нужно уточнить требование маркировки товара.');
             if ($product['marked'] === true) {
                 $mark = $scan['mark'] ?? '';
-                abort_unless(preg_match('/^01'.preg_quote($product['gtin'], '/').'21.+/s', $mark)
-                    && !in_array($mark, $marks, true), 422, 'Проверьте Data Matrix и уникальность кода.');
-                $marks[] = $mark;
+                $code = $this->markForProduct($mark, $product);
+                abort_if(in_array($code, $codes, true), 422, 'Код маркировки уже отсканирован.');
+                $codes[$index] = $code;
+                $marks[$product['id']][] = $mark;
             }
         }
         $account = DB::table('marketplace_accounts')->find($row->account_id);
@@ -168,7 +173,8 @@ class TerminalController extends Controller
                 }
                 abort_unless($remoteStatus === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
             }
-            $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker);
+            $this->marking->verify($account, $codes);
+            $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker, $marks);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;
         } catch (Throwable $error) {
@@ -179,7 +185,108 @@ class TerminalController extends Controller
         return [
             'status' => $response['outcome'] === 'simulated' ? 'simulated' : 'done',
             'outcome' => $response['outcome'],
+            'marks_verified' => $codes !== [] && $account->client_id !== 'demo',
         ];
+    }
+
+    public function checkMark(Request $request): array
+    {
+        $this->workerId($request);
+        $body = $request->validate([
+            'shipment_id' => 'required|integer',
+            'row_code' => 'required|string|max:100',
+            'picking_revision' => 'required|integer|min:0',
+            'unit' => 'required|integer|min:0|max:99',
+            'mark' => 'required|string|max:512',
+        ]);
+        $row = $this->currentRow($body);
+        abort_unless(in_array($row->status, ['assigned', 'working', 'deferred'], true), 409, 'Статус отправления изменился.');
+        $index = (int) $body['unit'];
+        foreach (json_decode($row->products, true, flags: JSON_THROW_ON_ERROR) as $product) {
+            if ($index < $product['quantity']) {
+                abort_unless($product['marked'] === true, 422, 'Для этой единицы код маркировки не требуется.');
+                $account = DB::table('marketplace_accounts')->find($row->account_id);
+                $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)]);
+                return ['demo' => $account->client_id === 'demo'];
+            }
+            $index -= $product['quantity'];
+        }
+        abort(422, 'Единица товара не найдена.');
+    }
+
+    private function markForProduct(string $mark, array $product): string
+    {
+        $code = Marking::identificationCode($mark);
+        abort_unless(preg_match('/\A[0-9]{14}\z/', (string) $product['gtin'])
+            && preg_match('/\A01'.preg_quote($product['gtin'], '/').'21[^\x00-\x1f]{1,56}\z/', $code),
+            422, 'Проверьте Data Matrix и GTIN товара.');
+        return $code;
+    }
+
+    public function label(Request $request, Marketplace $marketplace): array
+    {
+        $worker = $this->workerId($request);
+        $body = $request->validate([
+            'shipment_id' => 'required|integer',
+            'row_code' => 'required|string|max:100',
+            'picking_revision' => 'required|integer|min:0',
+        ]);
+        $row = $this->currentRow($body);
+        abort_unless($row->delivery === 'FBS' && in_array($row->status, ['done', 'simulated'], true),
+            409, 'Этикетка доступна для завершённого отправления FBS.');
+        $account = DB::table('marketplace_accounts')->find($row->account_id);
+        try {
+            if ($account->client_id !== 'demo') {
+                $data = $marketplace->shipment($account, $row->posting, $worker);
+                $status = $data['result']['status'] ?? $data['status'] ?? null;
+                if ($status === 'cancelled') {
+                    DB::table('shipments')->where('id', $row->id)->update(['status' => 'canceled', 'updated_at' => now()]);
+                    abort(409, 'Отправление отменено Ozon. Печать заблокирована.');
+                }
+                abort_unless(is_string($status) && $status !== '', 502, 'Ozon не подтвердил статус отправления.');
+            }
+            $row = $this->currentRow($body);
+            if ($row->status === 'simulated' || $account->client_id === 'demo') {
+                return ['state' => 'test', 'posting' => $row->posting];
+            }
+            abort_unless($row->status === 'done', 409, 'Печать больше недоступна.');
+            $task = $row->label_task_id ?? DB::transaction(function () use ($body, $marketplace, $worker, $account) {
+                $locked = $this->currentRow($body, lock: true);
+                abort_unless($locked->status === 'done', 409, 'Печать больше недоступна.');
+                if ($locked->label_task_id !== null) {
+                    return $locked->label_task_id;
+                }
+                $task = $marketplace->createLabel($account, $locked->posting, $worker);
+                DB::table('shipments')->where('id', $locked->id)->update(['label_task_id' => $task]);
+                return $task;
+            });
+            $result = $marketplace->label($account, (int) $task, $worker);
+            if ($result['state'] === 'error') {
+                DB::table('shipments')->where('id', $row->id)->where('label_task_id', $task)->update(['label_task_id' => null]);
+                abort(502, 'Ozon не сформировал этикетку. Повторите печать.');
+            }
+            abort_unless($this->currentRow($body)->status === 'done', 409, 'Печать больше недоступна.');
+            return $result;
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+            throw $error;
+        } catch (Throwable $error) {
+            report($error);
+            abort(502, 'Не удалось получить этикетку Ozon. Повторите печать.');
+        }
+    }
+
+    private function currentRow(array $body, bool $lock = false): object
+    {
+        $query = DB::table('shipments')->where('id', $body['shipment_id']);
+        if ($lock && DB::getDriverName() === 'sqlite') {
+            $query->update(['picking_revision' => DB::raw('picking_revision')]);
+        }
+        $row = ($lock ? $query->lockForUpdate() : $query)->first();
+        abort_unless($row && $row->list_id && $body['row_code'] === "L{$row->list_id}-{$row->id}"
+            && (int) $body['picking_revision'] === (int) $row->picking_revision, 409, 'Задание изменилось. Обновите лист.');
+        abort_if(DB::table('picking_lists')->where('id', $row->list_id)->whereNotNull('deleted_at')->exists(),
+            410, 'Сборочный лист удалён менеджером.');
+        return $row;
     }
 
     private function workerId(Request $request): int

@@ -15,10 +15,15 @@ enum OzonOperation: string
     case GetShipment = '/v3/posting/fbs/get';
     case ProductInfo = '/v3/product/info/list';
     case Ship = '/v4/posting/fbs/ship';
+    case GetExemplars = '/v6/fbs/posting/product/exemplar/create-or-get';
+    case SetExemplars = '/v6/fbs/posting/product/exemplar/set';
+    case ExemplarStatus = '/v5/fbs/posting/product/exemplar/status';
+    case CreateLabel = '/v3/posting/fbs/package-label/create';
+    case GetLabel = '/v2/posting/fbs/package-label/get';
 
     public function changesData(): bool
     {
-        return $this === self::Ship;
+        return in_array($this, [self::Ship, self::GetExemplars, self::SetExemplars, self::CreateLabel], true);
     }
 }
 
@@ -70,16 +75,120 @@ final class Marketplace
         return $response['items'];
     }
 
-    public function ship(object $account, string $posting, array $products, string $operationId, ?int $actorId = null): array
+    public function ship(object $account, string $posting, array $products, string $operationId, ?int $actorId = null, array $marks = []): array
     {
-        return $this->dispatch($account, OzonOperation::Ship, [
+        $payload = [
             'posting_number' => $posting,
             'packages' => [['products' => array_map(fn (array $product) => [
                 'product_id' => $product['id'],
                 'quantity' => $product['quantity'],
             ], $products)]],
-        ], "Подтвердить сборку отправления Ozon №{$posting}", $operationId,
-            $account->client_id === 'demo' || collect($products)->every(fn (array $product) => $product['marked'] === false), $actorId);
+        ];
+        $description = "Подтвердить сборку отправления Ozon №{$posting}";
+        $liveAllowed = $account->client_id === 'demo' || collect($products)
+            ->every(fn (array $product) => $product['marked'] === false);
+        if ($marks === [] || $account->client_id === 'demo') {
+            return $this->dispatch($account, OzonOperation::Ship, $payload, $description, $operationId,
+                $liveAllowed, $actorId, $marks);
+        }
+
+        return $this->withModeLock(LOCK_SH, function () use ($account, $posting, $operationId, $actorId, $marks, $payload, $description) {
+            if ($this->testMode()) {
+                return $this->recordTest($account, OzonOperation::SetExemplars, [
+                    'posting_number' => $posting,
+                    'products' => collect($marks)->map(fn ($codes, $id) => [
+                        'product_id' => $id,
+                        'exemplars' => array_map(fn ($code) => ['marks' => [$this->ozonMark($code)]], $codes),
+                    ])->values()->all(),
+                ], "Передать маркировку отправления Ozon №{$posting}", $operationId, $actorId);
+            }
+            $this->saveMarks($account, $posting, $marks, $operationId, $actorId);
+            return $this->send($account, OzonOperation::Ship, $payload, $description, $operationId, $actorId);
+        });
+    }
+
+    private function ozonMark(string $code): array
+    {
+        return ['mark' => $code, 'mark_type' => 'mandatory_mark'];
+    }
+
+    private function saveMarks(object $account, string $posting, array $marks, string $operationId, ?int $actorId): void
+    {
+        $postingBody = ['posting_number' => $posting];
+        $data = $this->send($account, OzonOperation::GetExemplars, $postingBody,
+            'Получить экземпляры товаров Ozon', $operationId, $actorId)['data'];
+        $remote = collect($data['products'] ?? [])->keyBy('product_id');
+        $changed = [];
+        foreach ($marks as $id => $codes) {
+            $exemplars = collect($remote->get($id)['exemplars'] ?? [])->sortBy('exemplar_id')->values()->all();
+            abort_unless(count($exemplars) === count($codes), 409, 'Ozon изменил состав экземпляров отправления.');
+            foreach ($exemplars as $index => $exemplar) {
+                abort_unless(($exemplar['exemplar_id'] ?? 0) > 0, 502, 'Ozon не вернул идентификатор экземпляра.');
+                $mark = $this->ozonMark($codes[$index]);
+                $previous = collect($exemplar['marks'] ?? []);
+                if ($previous->contains(fn ($item) => ($item['mark_type'] ?? '') === $mark['mark_type']
+                    && ($item['mark'] ?? '') === $mark['mark'])) {
+                    continue;
+                }
+                $patch = array_intersect_key($exemplar, array_flip([
+                    'exemplar_id', 'gtd', 'is_gtd_absent', 'rnpt', 'is_rnpt_absent', 'weight',
+                ]));
+                $patch['marks'] = $previous->reject(fn ($item) => ($item['mark_type'] ?? '') === 'mandatory_mark')
+                    ->push($mark)->values()->all();
+                $changed[$id][] = $patch;
+            }
+        }
+        if ($changed !== []) {
+            $this->send($account, OzonOperation::SetExemplars, $postingBody + [
+                'multi_box_qty' => $data['multi_box_qty'] ?? 0,
+                'products' => collect($changed)->map(fn ($exemplars, $id) => [
+                    'product_id' => $id, 'exemplars' => $exemplars,
+                ])->values()->all(),
+            ], 'Передать маркировку в Ozon', $operationId, $actorId);
+        }
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $validation = $this->send($account, OzonOperation::ExemplarStatus, $postingBody,
+                'Проверить приём маркировки Ozon', $operationId, $actorId)['data'];
+            $status = $validation['status'] ?? $validation['result']['status'] ?? null;
+            if ($status === 'ship_available') {
+                return;
+            }
+            abort_if($status === 'ship_not_available', 422, 'Ozon не принял данные экземпляров. Проверьте коды маркировки и требования заказа.');
+            if ($attempt < 2) {
+                sleep(1);
+            }
+        }
+        abort(503, 'Ozon ещё проверяет маркировку. Повторите синхронизацию.');
+    }
+
+    public function createLabel(object $account, string $posting, int $worker): int
+    {
+        $response = $this->withModeLock(LOCK_SH, function () use ($account, $posting, $worker) {
+            abort_if($this->testMode(), 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
+            return $this->send($account, OzonOperation::CreateLabel, ['posting_numbers' => [$posting]],
+                'Запросить этикетку Ozon', null, $worker)['data'];
+        });
+        $tasks = collect($response['tasks'] ?? []);
+        $task = $tasks->firstWhere('task_type', 'big_label') ?? $tasks->first();
+        abort_unless(($task['task_id'] ?? 0) > 0, 502, 'Ozon не вернул задание на этикетку.');
+        return (int) $task['task_id'];
+    }
+
+    public function label(object $account, int $task, int $worker): array
+    {
+        $data = $this->send($account, OzonOperation::GetLabel, ['task_id' => $task],
+            'Получить этикетку Ozon', null, $worker)['data'];
+        $status = $data['status']['code'] ?? null;
+        if (in_array($status, ['pending', 'in_progress'], true)) {
+            return ['state' => 'pending'];
+        }
+        if ($status === 'error' || !empty($data['status']['unprinted_postings'])) {
+            return ['state' => 'error'];
+        }
+        $url = $data['file_url'] ?? '';
+        abort_unless($status === 'completed' && filter_var($url, FILTER_VALIDATE_URL)
+            && parse_url($url, PHP_URL_SCHEME) === 'https', 502, 'Ozon не вернул PDF этикетки.');
+        return ['state' => 'ready', 'pdf_url' => $url];
     }
 
     private function dispatch(
@@ -90,38 +199,55 @@ final class Marketplace
         ?string $operationId = null,
         bool $liveAllowed = false,
         ?int $actorId = null,
+        array $marks = [],
     ): array {
         $actorId ??= request()->user()?->id;
         if (!$operation->changesData()) {
             return $this->send($account, $operation, $payload, $description, $operationId, $actorId);
         }
 
-        return $this->withModeLock(LOCK_SH, function () use ($account, $operation, $payload, $description, $operationId, $liveAllowed, $actorId) {
+        return $this->withModeLock(LOCK_SH, function () use ($account, $operation, $payload, $description, $operationId, $liveAllowed, $actorId, $marks) {
             if (!$this->testMode()) {
                 abort_unless($liveAllowed, 422, 'Рабочая сборка недоступна без подтверждения требований маркировки.');
                 return $this->send($account, $operation, $payload, $description, $operationId, $actorId);
             }
 
-            $line = json_encode([
-                'timestamp' => now()->toIso8601String(),
-                'operation_id' => $operationId,
-                'actor_id' => $actorId,
-                'description' => $description,
-                'account' => $account->name,
-                'request' => [
-                    'method' => 'POST',
-                    'url' => self::OZON_URL.$operation->value,
-                    'headers' => ['Content-Type' => 'application/json', 'Client-Id' => $account->client_id, 'Api-Key' => '[скрыт]'],
-                    'body' => $payload,
-                ],
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES).PHP_EOL;
-
-            if (file_put_contents(storage_path('logs/marketplace-test.log'), $line, FILE_APPEND | LOCK_EX) !== strlen($line)) {
-                throw new RuntimeException('Не удалось записать запрос в журнал тестового режима.');
-            }
-
-            return ['outcome' => 'simulated'];
+            return $this->recordTest($account, $operation, $payload, $description, $operationId, $actorId, $marks);
         });
+    }
+
+    private function recordTest(
+        object $account,
+        OzonOperation $operation,
+        array $payload,
+        string $description,
+        ?string $operationId,
+        ?int $actorId,
+        array $marks = [],
+    ): array {
+        $entry = [
+            'timestamp' => now()->toIso8601String(),
+            'operation_id' => $operationId,
+            'actor_id' => $actorId,
+            'description' => $description,
+            'account' => $account->name,
+            'request' => [
+                'method' => 'POST',
+                'url' => self::OZON_URL.$operation->value,
+                'headers' => ['Content-Type' => 'application/json', 'Client-Id' => $account->client_id, 'Api-Key' => '[скрыт]'],
+                'body' => $payload,
+            ],
+        ];
+        if ($marks !== []) {
+            $entry['details'] = ['Коды маркировки' => $marks];
+        }
+        $line = json_encode($entry, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES).PHP_EOL;
+
+        if (file_put_contents(storage_path('logs/marketplace-test.log'), $line, FILE_APPEND | LOCK_EX) !== strlen($line)) {
+            throw new RuntimeException('Не удалось записать запрос в журнал тестового режима.');
+        }
+
+        return ['outcome' => 'simulated'];
     }
 
     private function send(
@@ -165,8 +291,15 @@ final class Marketplace
             throw $error;
         }
 
-        if (!$response->successful() || !is_array($response->json()) || isset($response->json()['error'])) {
+        $data = $response->json();
+        if ($operation === OzonOperation::SetExemplars && $response->body() === '') {
+            $data = [];
+        }
+        if (!$response->successful() || !is_array($data)
+            || ($operation !== OzonOperation::GetLabel && !empty($data['error'])) || !empty($data['code'])) {
             $this->journal->record($entry + ['outcome' => 'failed', 'http_status' => $response->status()]);
+            abort_if($operation === OzonOperation::SetExemplars && in_array($response->status(), [400, 422], true),
+                422, 'Ozon отклонил данные маркировки. Проверьте коды экземпляров.');
             $message = match ($response->status()) {
                 401 => 'Проверьте Client ID и API-ключ.',
                 403 => str_contains(strtolower((string) $response->json('message')), 'deactivated')
@@ -179,7 +312,7 @@ final class Marketplace
         }
 
         $this->journal->record($entry + ['outcome' => 'sent', 'http_status' => $response->status()]);
-        return ['outcome' => 'sent', 'data' => $response->json()];
+        return ['outcome' => 'sent', 'data' => $data];
     }
 
     private function withModeLock(int $mode, Closure $action): mixed
