@@ -172,7 +172,9 @@ class TerminalController extends Controller
                 }
                 abort_unless($remoteStatus === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
             }
-            $this->marking->verify($account, $codes);
+            if ($codes !== []) {
+                $this->marking->verify($account, $codes, $this->orderEntity($row, $account));
+            }
             $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker, $marks);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;
@@ -205,7 +207,8 @@ class TerminalController extends Controller
             if ($index < $product['quantity']) {
                 abort_if(($product['marked'] ?? null) === false, 422, 'Для этой единицы код маркировки не требуется.');
                 $account = DB::table('marketplace_accounts')->find($row->account_id);
-                $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)]);
+                $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)],
+                    $this->orderEntity($row, $account));
                 return ['demo' => $account->client_id === 'demo'];
             }
             $index -= $product['quantity'];
@@ -221,6 +224,13 @@ class TerminalController extends Controller
         $expectedGtin = (string) ($product['gtin'] ?? '');
         abort_if($expectedGtin !== '' && $expectedGtin !== $parts[1], 422, 'GTIN в Data Matrix не совпадает с GTIN товара.');
         return $code;
+    }
+
+    private function orderEntity(object $row, object $account): ?string
+    {
+        $snapshot = DB::table('picking_lists')->where('id', $row->list_id)->value('snapshot');
+        $order = collect(json_decode($snapshot ?? '[]', true, flags: JSON_THROW_ON_ERROR))->firstWhere('id', $row->id);
+        return filled($order['entity'] ?? null) ? $order['entity'] : $account->entity;
     }
 
     public function label(Request $request, Marketplace $marketplace): array

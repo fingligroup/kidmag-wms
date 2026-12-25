@@ -43,10 +43,38 @@ class TerminalFbsTest extends TestCase
         Http::fake([self::URL.'/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']])]);
 
         $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
-            ->assertUnprocessable()->assertJsonPath('message', 'Единица №1. Код маркировки принадлежит другому юрлицу.');
+            ->assertUnprocessable()->assertJsonPath('message', 'Единица №1. Владелец кода в «Честном ЗНАКе» — ООО «Другой владелец» (ИНН 9999999999). Юрлицо отправления — ООО «Пример А» (ИНН 123456789012).');
         $this->event($row, 'complete', $this->scans())->assertUnprocessable();
         $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
         $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'assigned']);
+    }
+
+    public function test_order_entity_resolves_the_true_api_organization_without_a_manual_link(): void
+    {
+        $row = $this->assignedRow();
+        $cabinet = DB::table('marketplace_accounts')->where('client_id', '42');
+        $cabinet->update(['marking_inn' => null]);
+        DB::table('marking_accounts')->where('inn', self::INN)->update(['name' => 'ооо  "пример а"']);
+        $this->fakeOwner(single: true);
+        $scan = $row + ['unit' => 0, 'mark' => self::CIS];
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertOk();
+
+        $listId = DB::table('shipments')->where('id', $row['shipment_id'])->value('list_id');
+        DB::table('picking_lists')->where('id', $listId)->update([
+            'snapshot' => json_encode([['id' => $row['shipment_id'], 'entity' => 'ООО «Пример А»']], JSON_THROW_ON_ERROR),
+        ]);
+        $cabinet->update(['entity' => 'ООО Другой кабинет']);
+        Http::fake([self::URL.'/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']])]);
+        $this->event($row, 'complete', $this->scans())->assertOk()->assertJsonPath('status', 'simulated');
+    }
+
+    public function test_one_saved_token_is_not_used_for_an_unmatched_order_entity(): void
+    {
+        $row = $this->assignedRow();
+        DB::table('marketplace_accounts')->where('client_id', '42')->update(['marking_inn' => null]);
+        $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
+            ->assertUnprocessable()->assertJsonPath('message',
+                'В настройках «Честного ЗНАКа» нет записи для ООО «Пример А». Проверьте название или выберите юрлицо по ИНН в кабинете Ozon.');
     }
 
     public function test_live_completion_submits_exemplars_and_reuses_the_label_task_until_cancellation(): void
@@ -126,12 +154,16 @@ class TerminalFbsTest extends TestCase
         return ['shipment_id' => $id, 'row_code' => "L{$list}-{$id}", 'picking_revision' => 0];
     }
 
-    private function fakeOwner(string $inn = self::INN): void
+    private function fakeOwner(string $inn = self::INN, bool $single = false): void
     {
-        Http::fake([config('wms.true_api_url').'/cises/info' => function ($request) use ($inn) {
+        Http::fake([config('wms.true_api_url').'/cises/info' => function ($request) use ($inn, $single) {
             $this->assertSame([self::CIS], $request->data());
             $this->assertTrue($request->hasHeader('Authorization', 'Bearer test-token'));
-            return Http::response([['cisInfo' => ['requestedCis' => self::CIS, 'cis' => self::CIS, 'ownerInn' => $inn]]]);
+            $entry = ['cisInfo' => [
+                'requestedCis' => self::CIS, 'cis' => self::CIS, 'ownerInn' => $inn,
+                'ownerName' => $inn === self::INN ? 'ООО «Пример А»' : 'ООО «Другой владелец»',
+            ]];
+            return Http::response($single ? $entry : [$entry]);
         }]);
     }
 

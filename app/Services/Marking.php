@@ -15,7 +15,7 @@ final class Marking
         return explode("\x1d", $mark, 2)[0];
     }
 
-    public function verify(object $account, array $codes): void
+    public function verify(object $account, array $codes, ?string $orderEntity): void
     {
         if ($codes === []) {
             return;
@@ -27,11 +27,11 @@ final class Marking
             }
             return;
         }
-        $key = DB::table('marking_accounts')->where('inn', $account->marking_inn)->value('api_key');
-        abort_unless($key, 422, 'В WMS нужно привязать юрлицо к кабинету Ozon и указать токен True API.');
+        $organization = $this->organizationForOrder($account, $orderEntity);
+        abort_unless($organization?->api_key, 422, 'В WMS нужен токен True API для юрлица этого отправления.');
 
         try {
-            $response = Http::acceptJson()->asJson()->withToken(Crypt::decryptString($key))
+            $response = Http::acceptJson()->asJson()->withToken(Crypt::decryptString($organization->api_key))
                 ->withOptions([
                     'allow_redirects' => false,
                     'curl' => PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')
@@ -47,6 +47,9 @@ final class Marking
             '«Честный ЗНАК» не предоставил сведения. Проверьте токен и доступ к товарной группе.');
         abort_if($response->status() === 422, 422, '«Честный ЗНАК» не подтвердил владельца кода.');
         $entries = $response->json();
+        if (count($codes) === 1 && is_array($entries['cisInfo'] ?? null)) {
+            $entries = [$entries];
+        }
         abort_unless($response->successful() && is_array($entries) && array_is_list($entries), 502,
             'Не получен ответ от «Честного ЗНАКа». Повторите синхронизацию.');
 
@@ -59,8 +62,32 @@ final class Marking
             abort_unless(($entry['cisInfo']['cis'] ?? null) === $code && empty($entry['errorCode'])
                 && preg_match('/\A(?:[0-9]{10}|[0-9]{12})\z/', (string) $owner), 422,
                 "Единица №{$unit}. «Честный ЗНАК» не подтвердил владельца кода.");
-            abort_unless((string) $owner === $account->marking_inn, 422,
-                "Единица №{$unit}. Код маркировки принадлежит другому юрлицу.");
+            if ((string) $owner !== $organization->inn) {
+                $ownerName = trim((string) ($entry['cisInfo']['ownerName'] ?? ''));
+                $ownerLabel = $ownerName === '' ? "ИНН {$owner}" : "{$ownerName} (ИНН {$owner})";
+                abort(422, "Единица №{$unit}. Владелец кода в «Честном ЗНАКе» — {$ownerLabel}. "
+                    ."Юрлицо отправления — ".($orderEntity ?: $organization->name)." (ИНН {$organization->inn}).");
+            }
         }
+    }
+
+    private function organizationForOrder(object $account, ?string $orderEntity): ?object
+    {
+        $organizations = DB::table('marking_accounts');
+        if ($account->marking_inn) {
+            return $organizations->where('inn', $account->marking_inn)->first();
+        }
+
+        $name = $this->normalizeEntityName($orderEntity ?? '');
+        abort_if($name === '', 422, 'В WMS не указано юрлицо отправления. Заполните его в настройках кабинета Ozon.');
+        $matches = $organizations->get()->filter(fn ($row) => $this->normalizeEntityName($row->name) === $name);
+        abort_if($matches->isEmpty(), 422, "В настройках «Честного ЗНАКа» нет записи для {$orderEntity}. Проверьте название или выберите юрлицо по ИНН в кабинете Ozon.");
+        abort_if($matches->count() > 1, 422, "В настройках «Честного ЗНАКа» несколько записей для {$orderEntity}. Выберите нужное юрлицо по ИНН в кабинете Ozon.");
+        return $matches->first();
+    }
+
+    private function normalizeEntityName(string $name): string
+    {
+        return mb_strtolower(trim(preg_replace('/[\s\p{Z}"«»„“”]+/u', ' ', $name)));
     }
 }
