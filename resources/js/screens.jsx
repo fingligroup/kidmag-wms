@@ -221,10 +221,10 @@ const deploymentMessages = {
 
 function DismissibleDialogTitle({ children, onClose }) {
     return <DialogTitle component="div" sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-        <IconButton type="button" aria-label="Закрыть окно" onClick={onClose} sx={{ ml: -1, mt: -0.5 }}>
+        <Box component="span" sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{children}</Box>
+        <IconButton type="button" aria-label="Закрыть окно" onClick={onClose} sx={{ mr: -1, mt: -0.5, flexShrink: 0 }}>
             <Close />
         </IconButton>
-        <span>{children}</span>
     </DialogTitle>;
 }
 
