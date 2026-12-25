@@ -354,10 +354,16 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
         </Paper>
         <Paper className="panel">
             <div className="panel-header"><Typography variant="h6" component="h2">Кладовщики</Typography>
-                <Button startIcon={<Add />} onClick={() => setModal({ worker: true })}>Добавить кладовщика</Button></div>
-            {workspace.workers.map(worker => <div className="event" key={worker.email}>
-                <strong>{worker.name}</strong><span>{worker.email}</span>
-            </div>)}
+                <Button startIcon={<Add />} onClick={() => setModal({ worker: {} })}>Добавить кладовщика</Button></div>
+            {workspace.workers.length ? <Grid headers={['Имя', 'Логин', 'Действия']}>
+                {workspace.workers.map(worker => <TableRow key={worker.id}>
+                    <TableCell>{worker.name}</TableCell><TableCell>{worker.email}</TableCell>
+                    <TableCell>
+                        <Button onClick={() => setModal({ worker })}>Редактировать</Button>
+                        <Button color="error" onClick={() => setModal({ removeWorker: worker })}>Удалить</Button>
+                    </TableCell>
+                </TableRow>)}
+            </Grid> : <p className="empty">Добавьте кладовщика для входа в ТСД.</p>}
         </Paper>
     </div>;
 }
@@ -374,6 +380,8 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
     const statusEdit = modal?.statusEdit;
     const draft = modal?.draft;
     const markingAccount = modal?.markingAccount;
+    const worker = modal?.worker;
+    const removeWorker = modal?.removeWorker;
     return <Dialog open={Boolean(modal)} onClose={close} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order ? 'md' : 'sm'}>
         {statusEdit && <Box component="form" key={statusEdit.row.id} onSubmit={event => {
             event.preventDefault();
@@ -516,15 +524,31 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
             </div></DialogContent>
             <DialogActions><Button onClick={close}>Отмена</Button><Button disabled={busy} type="submit" variant="contained">Сохранить</Button></DialogActions>
         </Box>}
-        {modal?.worker && <Box component="form" onSubmit={event => save(event, fields => api('workers', 'POST', fields))}>
-            <DialogTitle>Добавить кладовщика</DialogTitle>
+        {worker && <Box component="form" key={worker.id ?? 'new-worker'} onSubmit={event => save(event, fields =>
+            worker.id ? api('workers/' + worker.id, 'PUT', fields) : api('workers', 'POST', fields)
+        )}>
+            <DialogTitle>{worker.id ? 'Редактировать кладовщика' : 'Добавить кладовщика'}</DialogTitle>
             <DialogContent><div className="form">
-                <TextField required name="name" label="Имя" />
-                <TextField required name="email" type="email" label="Логин" />
-                <TextField required name="password" type="password" label="Пароль" slotProps={{ htmlInput: { minLength: 8 } }} />
+                <TextField required name="name" label="Имя" defaultValue={worker.name ?? ''} slotProps={{ htmlInput: { maxLength: 100 } }} />
+                <TextField required name="email" type="email" label="Логин" defaultValue={worker.email ?? ''} slotProps={{ htmlInput: { maxLength: 254 } }} />
+                <TextField required={!worker.id} name="password" type="password" label={worker.id ? 'Новый пароль' : 'Пароль'}
+                    autoComplete="new-password" slotProps={{ htmlInput: { minLength: 8, maxLength: 72 } }}
+                    helperText={worker.id ? 'Оставьте поле пустым, чтобы сохранить пароль. После смены логина или пароля войдите в ТСД заново.' : ''} />
             </div></DialogContent>
             <DialogActions><Button onClick={close}>Отмена</Button><Button disabled={busy} type="submit" variant="contained">Сохранить</Button></DialogActions>
         </Box>}
+        {removeWorker && <>
+            <DialogTitle>Удалить кладовщика «{removeWorker.name}»?</DialogTitle>
+            <DialogContent>Доступ к ТСД по логину {removeWorker.email} будет закрыт. История сборки сохранится.</DialogContent>
+            <DialogActions><Button onClick={close}>Отмена</Button>
+                <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
+                    await api('workers/' + removeWorker.id, 'DELETE');
+                    await refresh();
+                    close();
+                    flash('Кладовщик удалён.');
+                })}>Удалить</Button>
+            </DialogActions>
+        </>}
         {modal?.order && <Box component="form" onSubmit={event => save(event, fields => {
                 const products = {};
                 const codes = {};

@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Services\Catalog;
 use App\Services\Marketplace;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
@@ -12,6 +13,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class WarehouseController extends Controller
@@ -73,7 +75,8 @@ class WarehouseController extends Controller
                 'id' => $account->id, 'entity' => $account->entity, 'synced_at' => $account->synced_at,
                 'sync_error' => $account->sync_error,
             ]),
-            'workers' => DB::table('users')->where('role', 'worker')->get(['name', 'email']),
+            'workers' => DB::table('users')->where('role', 'worker')->whereNull('deleted_at')
+                ->orderBy('name')->orderBy('id')->get(['id', 'name', 'email']),
             'events' => DB::table('picking_events as e')->join('shipments as s', 's.id', '=', 'e.shipment_id')
                 ->select('e.id', 'e.description', 'e.created_at', 's.posting')->orderByDesc('e.created_at')->limit(20)->get(),
         ];
@@ -192,20 +195,54 @@ class WarehouseController extends Controller
         return ['saved' => true];
     }
 
-    public function worker(Request $request): array
+    public function worker(Request $request, ?int $id = null): array
     {
         $this->manager($request);
+        $uniqueEmail = Rule::unique('users', 'email');
+        if ($id !== null) {
+            $uniqueEmail->ignore($id);
+        }
+        $duplicateEmail = 'Этот логин уже используется или закреплён за удалённой учётной записью.';
         $fields = $request->validate([
             'name' => 'required|string|max:100',
-            'email' => 'required|email|max:254|unique:users',
-            'password' => 'required|string|min:8|max:72',
-        ]);
-        DB::table('users')->insert([
-            'name' => $fields['name'],
-            'email' => $fields['email'],
-            'password' => Hash::make($fields['password']),
-            'role' => 'worker',
-        ]);
+            'email' => ['required', 'email', 'max:254', $uniqueEmail],
+            'password' => ($id === null ? 'required' : 'nullable').'|string|min:8|max:72',
+        ], ['email.unique' => $duplicateEmail]);
+        $patch = ['name' => $fields['name'], 'email' => $fields['email'], 'updated_at' => now()];
+        if (isset($fields['password'])) {
+            $patch['password'] = Hash::make($fields['password']);
+        }
+
+        try {
+            if ($id === null) {
+                DB::table('users')->insert($patch + ['role' => 'worker', 'created_at' => now()]);
+            } else {
+                DB::transaction(function () use ($id, $patch) {
+                    $query = DB::table('users')->where('id', $id)->where('role', 'worker')->whereNull('deleted_at');
+                    $worker = $query->lockForUpdate()->first(['email']);
+                    abort_unless($worker, 404, 'Кладовщик не найден.');
+                    $query->update($patch);
+                    if (isset($patch['password']) || $patch['email'] !== $worker->email) {
+                        DB::table('terminal_tokens')->where('user_id', $id)->delete();
+                    }
+                }, 3);
+            }
+        } catch (UniqueConstraintViolationException) {
+            throw ValidationException::withMessages(['email' => $duplicateEmail]);
+        }
+
+        return ['saved' => true];
+    }
+
+    public function deleteWorker(Request $request, int $id): array
+    {
+        $this->manager($request);
+        DB::transaction(function () use ($id) {
+            $updated = DB::table('users')->where('id', $id)->where('role', 'worker')->whereNull('deleted_at')
+                ->update(['deleted_at' => now(), 'updated_at' => now()]);
+            abort_unless($updated, 404, 'Кладовщик не найден.');
+            DB::table('terminal_tokens')->where('user_id', $id)->delete();
+        }, 3);
 
         return ['saved' => true];
     }

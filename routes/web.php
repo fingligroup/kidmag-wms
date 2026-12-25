@@ -22,6 +22,8 @@ Route::prefix('wms')->controller(WarehouseController::class)->group(function () 
         Route::post('/marking-accounts', 'markingAccount');
         Route::put('/marking-accounts/{id}', 'markingAccount')->whereNumber('id');
         Route::post('/workers', 'worker');
+        Route::put('/workers/{id}', 'worker')->whereNumber('id');
+        Route::delete('/workers/{id}', 'deleteWorker')->whereNumber('id');
         Route::post('/sync', 'sync');
         Route::post('/lists', 'createList');
         Route::delete('/lists/{number}', 'deleteList')->whereNumber('number');

@@ -14,17 +14,24 @@ class TerminalController extends Controller
     public function login(Request $request): array
     {
         $fields = $request->validate(['email' => 'required|email', 'password' => 'required|string|max:72']);
-        $worker = DB::table('users')->where('email', $fields['email'])->where('role', 'worker')->first();
-        abort_unless($worker && Hash::check($fields['password'], $worker->password), 401, 'Проверьте логин и пароль кладовщика.');
+        $workers = DB::table('users')->where('email', $fields['email'])->where('role', 'worker')->whereNull('deleted_at');
+        $worker = $workers->first();
+        $invalidCredentials = 'Проверьте логин и пароль кладовщика.';
+        abort_unless($worker && Hash::check($fields['password'], $worker->password), 401, $invalidCredentials);
         $token = Str::random(64);
         DB::table('terminal_tokens')->where('expires_at', '<=', now())->delete();
-        DB::table('terminal_tokens')->insert([
-            'user_id' => $worker->id,
-            'digest' => hash('sha256', $token),
-            'expires_at' => now()->addDays(7),
-        ]);
 
-        return ['token' => $token, 'worker' => $worker->name, 'worker_id' => $worker->id];
+        return DB::transaction(function () use ($workers, $worker, $token, $invalidCredentials) {
+            $current = $workers->where('id', $worker->id)->lockForUpdate()->first();
+            abort_unless($current && $current->password === $worker->password, 401, $invalidCredentials);
+            DB::table('terminal_tokens')->insert([
+                'user_id' => $current->id,
+                'digest' => hash('sha256', $token),
+                'expires_at' => now()->addDays(7),
+            ]);
+
+            return ['token' => $token, 'worker' => $current->name, 'worker_id' => $current->id];
+        }, 3);
     }
 
     public function sheet(Request $request, int $number, Marketplace $marketplace): array
@@ -169,7 +176,7 @@ class TerminalController extends Controller
         abort_unless($token, 401, 'Войдите на ТСД.');
         $worker = DB::table('terminal_tokens')->join('users', 'users.id', '=', 'terminal_tokens.user_id')
             ->where('digest', hash('sha256', $token))->where('expires_at', '>', now())
-            ->where('users.role', 'worker')->value('user_id');
+            ->where('users.role', 'worker')->whereNull('users.deleted_at')->value('user_id');
         abort_unless($worker, 401, 'Войдите на ТСД повторно.');
 
         return (int) $worker;
