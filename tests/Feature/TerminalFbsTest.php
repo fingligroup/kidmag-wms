@@ -26,7 +26,9 @@ class TerminalFbsTest extends TestCase
 
         $this->event($row, 'deferred')->assertOk()->assertJsonPath('status', 'deferred');
         $this->event($row, 'working')->assertOk()->assertJsonPath('status', 'working');
-        $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])->assertOk();
+        $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
+            ->assertOk()->assertJsonPath('marking_message', "Юрлицо отправления — ООО «Пример А» (ИНН 123456789012).\n"
+                .'«Честный ЗНАК» (HTTP 200): владелец подтверждён — ООО «Пример А» (ИНН 123456789012).');
         $this->event($row, 'complete', $this->scans())->assertOk()->assertJson([
             'status' => 'simulated', 'marks_verified' => true,
         ]);
@@ -43,10 +45,27 @@ class TerminalFbsTest extends TestCase
         Http::fake([self::URL.'/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']])]);
 
         $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
-            ->assertUnprocessable()->assertJsonPath('message', 'Единица №1. Владелец кода в «Честном ЗНАКе» — ООО «Другой владелец» (ИНН 9999999999). Юрлицо отправления — ООО «Пример А» (ИНН 123456789012).');
+            ->assertUnprocessable()->assertJsonPath('message', "Юрлицо отправления — ООО «Пример А» (ИНН 123456789012).\n"
+                .'«Честный ЗНАК» (HTTP 200): единица №1. Владелец кода — ООО «Другой владелец» (ИНН 9999999999). ИНН не совпадает.');
         $this->event($row, 'complete', $this->scans())->assertUnprocessable();
         $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
         $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'assigned']);
+    }
+
+    public function test_terminal_receives_the_true_api_status_and_reason_without_credentials_or_scan_data(): void
+    {
+        $row = $this->assignedRow();
+        $endpoint = config('wms.true_api_url').'/cises/info';
+        Http::fake([$endpoint => Http::sequence()
+            ->push(['error_message' => 'Токен не действителен. Необходимо получить новый токен аутентификации'], 401)
+            ->push(['error_message' => 'Отсутствует действующий договор по ТГ. test-token '.self::CIS], 403)]);
+        $scan = $row + ['unit' => 0, 'mark' => self::CIS];
+        $expected = "Юрлицо отправления — ООО «Пример А» (ИНН 123456789012).\n";
+
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()
+            ->assertJsonPath('message', $expected.'«Честный ЗНАК» (HTTP 401): Токен не действителен. Необходимо получить новый токен аутентификации');
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()
+            ->assertJsonPath('message', $expected.'«Честный ЗНАК» (HTTP 403): Отсутствует действующий договор по ТГ. [скрыто] [скрыто]');
     }
 
     public function test_order_entity_resolves_the_true_api_organization_without_a_manual_link(): void

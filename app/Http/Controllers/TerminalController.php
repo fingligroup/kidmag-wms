@@ -172,9 +172,7 @@ class TerminalController extends Controller
                 }
                 abort_unless($remoteStatus === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
             }
-            if ($codes !== []) {
-                $this->marking->verify($account, $codes, $this->orderEntity($row, $account));
-            }
+            $markingMessage = $codes === [] ? null : $this->marking->verify($account, $codes, $this->orderEntity($row, $account));
             $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker, $marks);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;
@@ -187,6 +185,7 @@ class TerminalController extends Controller
             'status' => $response['outcome'] === 'simulated' ? 'simulated' : 'done',
             'outcome' => $response['outcome'],
             'marks_verified' => $codes !== [] && $account->client_id !== 'demo',
+            'marking_message' => $markingMessage,
         ];
     }
 
@@ -207,9 +206,9 @@ class TerminalController extends Controller
             if ($index < $product['quantity']) {
                 abort_if(($product['marked'] ?? null) === false, 422, 'Для этой единицы код маркировки не требуется.');
                 $account = DB::table('marketplace_accounts')->find($row->account_id);
-                $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)],
+                $message = $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)],
                     $this->orderEntity($row, $account));
-                return ['demo' => $account->client_id === 'demo'];
+                return ['demo' => $account->client_id === 'demo', 'marking_message' => $message];
             }
             $index -= $product['quantity'];
         }

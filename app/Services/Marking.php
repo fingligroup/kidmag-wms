@@ -15,23 +15,25 @@ final class Marking
         return explode("\x1d", $mark, 2)[0];
     }
 
-    public function verify(object $account, array $codes, ?string $orderEntity): void
+    public function verify(object $account, array $codes, ?string $orderEntity): ?string
     {
         if ($codes === []) {
-            return;
+            return null;
         }
         if ($account->client_id === 'demo') {
             foreach ($codes as $code) {
                 abort_unless(preg_match('/\A01[0-9]{14}21DEMO[0-9]*\z/', $code), 422,
                     'Для демо-кабинета используйте демонстрационный код.');
             }
-            return;
+            return null;
         }
         $organization = $this->organizationForOrder($account, $orderEntity);
         abort_unless($organization?->api_key, 422, 'В WMS нужен токен True API для юрлица этого отправления.');
+        $expected = 'Юрлицо отправления — '.($orderEntity ?: $organization->name)." (ИНН {$organization->inn}).";
 
         try {
-            $response = Http::acceptJson()->asJson()->withToken(Crypt::decryptString($organization->api_key))
+            $token = Crypt::decryptString($organization->api_key);
+            $response = Http::acceptJson()->asJson()->withToken($token)
                 ->withOptions([
                     'allow_redirects' => false,
                     'curl' => PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')
@@ -40,35 +42,63 @@ final class Marking
                 ->post(config('wms.true_api_url').'/cises/info', array_values($codes));
         } catch (Throwable $error) {
             report($error);
-            abort(502, '«Честный ЗНАК» недоступен. Повторите синхронизацию.');
+            abort(502, $expected."\n«Честный ЗНАК» недоступен. Повторите синхронизацию.");
         }
-        abort_if($response->status() === 404, 422, 'Код не найден в «Честном ЗНАКе».');
-        abort_if(in_array($response->status(), [401, 403], true), 422,
-            '«Честный ЗНАК» не предоставил сведения. Проверьте токен и доступ к товарной группе.');
-        abort_if($response->status() === 422, 422, '«Честный ЗНАК» не подтвердил владельца кода.');
         $entries = $response->json();
+        $status = $response->status();
+        $prefix = $expected."\n«Честный ЗНАК» (HTTP {$status})";
+        $sensitive = [$token, ...array_values($codes)];
+        if (!$response->successful()) {
+            $fallback = match ($status) {
+                401 => 'Токен True API не принят. Получите новый токен аутентификации.',
+                403 => 'Доступ к сведениям запрещён. Проверьте права и договор по товарной группе.',
+                404 => 'Код не найден.',
+                422 => 'Сведения о владельце недоступны.',
+                default => 'Не удалось получить сведения. Повторите синхронизацию.',
+            };
+            $entry = $entries[0] ?? $entries;
+            abort(in_array($status, [401, 403, 404, 422], true) ? 422 : 502,
+                $prefix.': '.($this->errorDetail($entry, $sensitive) ?? $fallback));
+        }
         if (count($codes) === 1 && is_array($entries['cisInfo'] ?? null)) {
             $entries = [$entries];
         }
-        abort_unless($response->successful() && is_array($entries) && array_is_list($entries), 502,
-            'Не получен ответ от «Честного ЗНАКа». Повторите синхронизацию.');
+        abort_unless(is_array($entries) && array_is_list($entries), 502, $prefix.': ответ в неожиданном формате.');
 
         $byCode = collect($entries)->keyBy('cisInfo.requestedCis');
+        $owners = [];
         foreach ($codes as $index => $code) {
             $entry = $byCode->get($code, []);
             $owner = $entry['cisInfo']['ownerInn'] ?? '';
             $unit = $index + 1;
-            abort_if((string) ($entry['errorCode'] ?? '') === '504', 502, '«Честный ЗНАК» не завершил проверку.');
+            $detail = $this->errorDetail($entry, $sensitive) ?? 'Не подтвердил владельца кода.';
+            $errorCode = (string) ($entry['errorCode'] ?? '');
             abort_unless(($entry['cisInfo']['cis'] ?? null) === $code && empty($entry['errorCode'])
-                && preg_match('/\A(?:[0-9]{10}|[0-9]{12})\z/', (string) $owner), 422,
-                "Единица №{$unit}. «Честный ЗНАК» не подтвердил владельца кода.");
+                && preg_match('/\A(?:[0-9]{10}|[0-9]{12})\z/', (string) $owner), $errorCode === '504' ? 502 : 422,
+                $prefix.": единица №{$unit}. {$detail}");
+            $ownerName = $this->safeText($entry['cisInfo']['ownerName'] ?? null, $sensitive);
+            $ownerLabel = $ownerName === null ? "ИНН {$owner}" : "{$ownerName} (ИНН {$owner})";
             if ((string) $owner !== $organization->inn) {
-                $ownerName = trim((string) ($entry['cisInfo']['ownerName'] ?? ''));
-                $ownerLabel = $ownerName === '' ? "ИНН {$owner}" : "{$ownerName} (ИНН {$owner})";
-                abort(422, "Единица №{$unit}. Владелец кода в «Честном ЗНАКе» — {$ownerLabel}. "
-                    ."Юрлицо отправления — ".($orderEntity ?: $organization->name)." (ИНН {$organization->inn}).");
+                abort(422, $prefix.": единица №{$unit}. Владелец кода — {$ownerLabel}. ИНН не совпадает.");
             }
+            $owners[$ownerLabel] = true;
         }
+        return $prefix.': владелец подтверждён — '.implode(', ', array_keys($owners)).'.';
+    }
+
+    private function errorDetail(mixed $entry, array $sensitive): ?string
+    {
+        return $this->safeText($entry['error_message'] ?? $entry['errorMessage'] ?? $entry['error_description']
+            ?? $entry['message'] ?? $entry['error'] ?? null, $sensitive);
+    }
+
+    private function safeText(mixed $value, array $sensitive): ?string
+    {
+        if (!is_string($value)) {
+            return null;
+        }
+        $text = trim(preg_replace('/[\p{C}\s]+/u', ' ', str_replace($sensitive, '[скрыто]', $value)) ?? '');
+        return $text === '' ? null : mb_substr($text, 0, 300);
     }
 
     private function organizationForOrder(object $account, ?string $orderEntity): ?object
