@@ -359,8 +359,8 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
         </Paper>
         <Paper className="panel">
             <div className="panel-header"><Typography variant="h6" component="h2">Честный ЗНАК</Typography>
-                <Button startIcon={<Add />} onClick={() => setModal({ markingAccount: {} })}>Добавить юрлицо</Button></div>
-            <Grid headers={['Юридическое лицо', 'ИНН', 'API-ключ', 'Действия']}>
+                <Button startIcon={<Add />} onClick={() => setModal({ markingAccount: {} })}>Добавить организацию или ИП</Button></div>
+            <Grid headers={['Организация или ИП', 'ИНН', 'API-ключ', 'Действия']}>
                 {workspace.marking_accounts.map(account => <TableRow key={account.id}>
                     <TableCell>{account.name}</TableCell><TableCell>{account.inn}</TableCell>
                     <TableCell>Задан</TableCell><TableCell>
@@ -368,7 +368,7 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                     </TableCell>
                 </TableRow>)}
             </Grid>
-            {!workspace.marking_accounts.length && <p className="empty">Добавьте юрлицо и его ключ для чтения данных маркировки.</p>}
+            {!workspace.marking_accounts.length && <p className="empty">Добавьте организацию или ИП и укажите API-ключ.</p>}
         </Paper>
         <Paper className="panel">
             <div className="panel-header"><Typography variant="h6" component="h2">Кладовщики</Typography>
@@ -451,11 +451,12 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
         </>}
         {markingAccount && <Box component="form" onSubmit={event => save(event, fields => markingAccount.id
             ? api('marking-accounts/' + markingAccount.id, 'PUT', fields) : api('marking-accounts', 'POST', fields))}>
-            <DialogTitle>{markingAccount.id ? 'Редактировать юрлицо' : 'Добавить юрлицо'}</DialogTitle>
+            <DialogTitle>{markingAccount.id ? 'Редактировать учётную запись' : 'Добавить организацию или ИП'}</DialogTitle>
             <DialogContent><div className="form">
-                <TextField required name="name" label="Юридическое лицо" defaultValue={markingAccount.name} />
+                <TextField required name="name" label="Организация или ИП" defaultValue={markingAccount.name} />
                 <TextField required name="inn" label="ИНН" defaultValue={markingAccount.inn}
-                    slotProps={{ htmlInput: { inputMode: 'numeric', pattern: '[0-9]{10}' } }} />
+                    helperText="10 цифр для организации или 12 цифр для ИП"
+                    slotProps={{ htmlInput: { inputMode: 'numeric', pattern: '(?:[0-9]{10}|[0-9]{12})' } }} />
                 <TextField required={!markingAccount.id} name="api_key" type="password" autoComplete="new-password"
                     label={markingAccount.id ? 'Новый API-ключ' : 'API-ключ'}
                     helperText={markingAccount.id ? 'Оставьте поле пустым, чтобы сохранить ключ для текущего ИНН.' : ''} />

@@ -191,18 +191,18 @@ class WarehouseController extends Controller
         $this->manager($request);
         $accounts = DB::table('marking_accounts');
         $existing = $id ? (clone $accounts)->find($id, ['inn']) : null;
-        abort_if($id && !$existing, 404, 'Юрлицо не найдено.');
+        abort_if($id && !$existing, 404, 'Учётная запись маркировки не найдена.');
         $uniqueInn = Rule::unique('marking_accounts', 'inn');
         if ($id) {
             $uniqueInn->ignore($id);
         }
         $fields = $request->validate([
-            'inn' => ['required', 'string', 'digits:10', $uniqueInn],
+            'inn' => ['bail', 'required', 'string', 'regex:/\A(?:[0-9]{10}|[0-9]{12})\z/', $uniqueInn],
             'name' => 'required|string|max:180',
             'api_key' => $id ? 'nullable|string|max:8192' : 'required|string|max:8192',
         ], [
-            'inn.digits' => 'Введите 10 цифр ИНН юридического лица.',
-            'inn.unique' => 'Юрлицо с таким ИНН уже добавлено.',
+            'inn.regex' => 'Введите 10 цифр для организации или 12 цифр для ИП.',
+            'inn.unique' => 'Учётная запись с таким ИНН уже добавлена.',
             'api_key.required' => 'Введите API-ключ.',
         ]);
         if ($existing && $existing->inn !== $fields['inn']) {

@@ -67,6 +67,23 @@ class ListDeletionAndMarkingTest extends TestCase
             ->assertJsonMissingPath('marking_accounts.0.api_key')->assertDontSee('new-secret')->assertDontSee('second-secret');
     }
 
+    public function test_marking_settings_save_twelve_digit_inn_as_a_string(): void
+    {
+        $account = ['inn' => '012345678901', 'name' => 'ИП Тест', 'api_key' => 'test-key'];
+        foreach (['01234567890', '0123456789012', '01234567890A'] as $invalid) {
+            $this->postJson('/wms/marking-accounts', array_replace($account, ['inn' => $invalid]))
+                ->assertUnprocessable()->assertJsonValidationErrors('inn');
+        }
+
+        $this->postJson('/wms/marking-accounts', $account)->assertOk();
+        $this->postJson('/wms/marking-accounts', $account)->assertUnprocessable()->assertJsonValidationErrors('inn');
+        $this->assertSame($account['inn'], DB::table('marking_accounts')->value('inn'));
+        $url = '/wms/marking-accounts/'.DB::table('marking_accounts')->value('id');
+        $this->putJson($url, ['inn' => $account['inn'], 'name' => 'ИП Обновлён'])->assertOk();
+        $this->getJson('/wms/workspace')->assertJsonPath('marking_accounts.0.inn', $account['inn'])
+            ->assertJsonPath('marking_accounts.0.name', 'ИП Обновлён');
+    }
+
     public function test_terminal_receives_product_card_details_from_the_issued_sheet(): void
     {
         DB::table('shipments')->where('id', 1)->update(['order_number' => '1700-01']);
