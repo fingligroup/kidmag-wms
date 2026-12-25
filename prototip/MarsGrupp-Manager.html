@@ -132,7 +132,7 @@ const required = [
   ["photo","Изображение товара"],["ozonArticle","Артикул маркетплейса"],["oneArticle","Артикул 1С"],
   ["ozonName","Наименование маркетплейс"],["oneName","Название 1С"],["deadline","Срок отгрузки"],
   ["platform","Площадка"],["account","Кабинет"],["posting","Номер отправления"],["entity","Юрлицо продавца"],
-  ["barcode","Товарный штрихкод"],["gtin","GTIN"],
+  ["barcode","Товарный штрихкод"],
 ];
 const formFields = [...required.slice(1), ["variant","Вариант или цвет"]];
 const view = document.getElementById("view");
@@ -388,7 +388,7 @@ function listStatus(list) {
   return list.started ? "Сборка началась" : "Ожидает сборки";
 }
 function listTable(lists) {
-  return table(["Лист","Тип доставки","Дата сборки","Состояние","Собрано","Действия"],lists.map(list=>[
+  return table(["Лист","Тип доставки","Дата сборки","Статус","Собрано","Действия"],lists.map(list=>[
     `№${list.number} · версия ${list.version}`,deliveryBadge(list.delivery),fmt(list.date),esc(listStatus(list)),
     esc(listProgress(list)),
     `<div class="actions">${btn("Открыть","sheet",list.number)}${btn("Печатная форма","preview",list.number)}</div>`,
@@ -433,7 +433,7 @@ function orderScreen() {
     <label class="field">Категория <select data-filter="category">${optionList(categories,filters.category,"Все категории")}</select></label>
     </div><div class="bar"><p>К выпуску ${selectedOrders().length} из ${orders.filter(matches).length} заказов</p>
     <div class="actions">${btn("Собрать","build","","primary")}${btn("Добавить ранее выданные","repeat")}</div></div>
-    ${table(["Выбрать","Отправление","Изображение","Маркетплейс","1С","Площадка и кабинет","Срок отгрузки","Состояние"],rows,"По фильтрам ничего не найдено.","Очередь заказов")}`);
+    ${table(["Выбрать","Отправление","Изображение","Маркетплейс","1С","Площадка и кабинет","Срок отгрузки","Статус"],rows,"По фильтрам ничего не найдено.","Очередь заказов")}`);
 }
 function issueScreen() {
   const invalid = arrived().filter(order=>!order.canceled && (missing(order).length || !hasAccount(state,order)));
@@ -452,7 +452,7 @@ function issueScreen() {
     ];
   });
   return panel(`<h2>Исключения</h2>${buttonName}${table(
-    issueTab==="invalid"?["Отправление","Товар","Недостающие данные","Состояние","Действия"]:["Отправление","Товар","Причина","Исходный лист","Действия"],
+    issueTab==="invalid"?["Отправление","Товар","Недостающие данные","Статус","Действия"]:["Отправление","Товар","Причина","Исходный лист","Действия"],
     rows,"В этом разделе пока нет отправлений.","Список исключений")}`);
 }
 function orderDetails(id) {
@@ -563,7 +563,7 @@ function sheetDetails(number) {
   return panel(`<div class="bar"><h2>Лист №${list.number} · версия ${list.version}</h2>${btn("Назад","back")}</div>
     <div class="actions">${deliveryBadge(list.delivery)}${list.delivery==="realFBS" ? '<span>Отдельный курьер</span>' : ""}<p>${statusLine}</p></div>
     <div class="actions">${btn("Печатная форма","preview",number,"primary")}${btn("Журнал листа","sheet-log",number)}</div>
-    ${table(["Отправление","Товар","Состояние","Причина"],rows,"","Задания листа")}`);
+    ${table(["Отправление","Товар","Статус","Причина"],rows,"","Задания листа")}`);
 }
 function logScreen(kind,value) {
   const items = state.journal.filter(entry=>kind==="order" ?
@@ -632,7 +632,7 @@ function draftScreen(draft) {
   ]);
   return panel(`<div class="bar"><h2 tabindex="-1">Сборочный лист · черновик</h2>${btn("Назад к заказам","tab","orders")}</div>
     <p>Дата сборки ${fmt(draft.date)} · заказов ${orders.length} · ${deliveryBadge(draft.delivery)}</p>
-    ${table(["Отправление","Изображение","Артикул маркетплейса","Артикул и название 1С","Площадка и кабинет","Срок отгрузки","Состояние"],rows,"Нет доступных заказов.","Состав сборочного листа")}
+    ${table(["Отправление","Изображение","Артикул маркетплейса","Артикул и название 1С","Площадка и кабинет","Срок отгрузки","Статус"],rows,"Нет доступных заказов.","Состав сборочного листа")}
     ${blocked ? '<p class="red">Состав изменился. Вернитесь к заказам и проверьте выбор.</p>' : ""}
     <div class="actions">${btn("Выпустить лист","issue","","primary",blocked)}</div>`);
 }

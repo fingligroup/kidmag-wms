@@ -54,7 +54,12 @@ class TerminalFbsTest extends TestCase
         $row = $this->assignedRow();
         app(Marketplace::class)->setTestMode(false);
         $this->fakeOwner();
-        $productId = json_decode(DB::table('shipments')->where('id', $row['shipment_id'])->value('products'), true)[0]['id'];
+        $shipment = DB::table('shipments')->where('id', $row['shipment_id']);
+        $products = json_decode($shipment->value('products'), true, flags: JSON_THROW_ON_ERROR);
+        $products[0]['gtin'] = '';
+        $products[0]['marked'] = null;
+        $shipment->update(['products' => json_encode($products, JSON_THROW_ON_ERROR)]);
+        $productId = $products[0]['id'];
         Http::fake([
             self::URL.'/v3/posting/fbs/get' => Http::sequence()
                 ->push(['result' => ['status' => 'awaiting_packaging']])
@@ -77,6 +82,14 @@ class TerminalFbsTest extends TestCase
                 ->push(['status' => ['code' => 'completed'], 'file_url' => 'https://example.test/label.pdf']),
         ]);
 
+        $this->event($row, 'complete', [['barcode' => '2050000111111']])
+            ->assertUnprocessable()->assertJsonPath('message', 'Отсканируйте Data Matrix с GTIN товара.');
+        $this->event($row, 'complete', [['barcode' => '2050000111111', 'mark' => '012121SERIAL']])
+            ->assertUnprocessable();
+        Http::assertNothingSent();
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'assigned', 'issue' => null]);
+
+        $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])->assertOk();
         $eventId = (string) Str::uuid();
         $this->event($row, 'complete', $this->scans(), $eventId)->assertOk()->assertJsonPath('status', 'done');
         $this->event($row, 'complete', $this->scans(), $eventId)->assertOk()->assertJsonPath('status', 'done');
@@ -84,6 +97,7 @@ class TerminalFbsTest extends TestCase
             && $request['products'][0]['exemplars'][0] === [
                 'exemplar_id' => 42, 'marks' => [['mark' => self::CIS."\x1d91ABC", 'mark_type' => 'mandatory_mark']],
             ]);
+        Http::assertSent(fn ($request) => $request->url() === self::URL.'/v4/posting/fbs/ship');
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('state', 'pending');
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('pdf_url', 'https://example.test/label.pdf');
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('pdf_url', 'https://example.test/label.pdf');

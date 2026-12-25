@@ -109,6 +109,7 @@ class ListDeletionAndMarkingTest extends TestCase
             'event' => 'working', 'picking_revision' => 0,
         ];
         $this->postJson('/api/v1/tsd/events', $working, $headers)->assertOk();
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.rows.0.can_edit_status', true);
         $url = "/wms/lists/{$number}/rows/1/status";
         $reset = ['status' => 'assigned', 'picking_revision' => 0, 'current_status' => 'working'];
         $this->putJson($url, $reset)->assertOk()->assertJson(['status' => 'assigned', 'picking_revision' => 1]);
@@ -126,7 +127,8 @@ class ListDeletionAndMarkingTest extends TestCase
         ]), $headers)->assertOk();
         $this->putJson($url, ['status' => 'new', 'picking_revision' => 1, 'current_status' => 'working'])->assertOk();
         $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertOk()->assertJsonCount(0, 'rows');
-        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.rows.0.status', 'withdrawn');
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.rows.0.status', 'withdrawn')
+            ->assertJsonPath('lists.0.rows.0.can_edit_status', false);
         $this->assertDatabaseHas('shipments', ['id' => 1, 'list_id' => null, 'status' => 'new']);
     }
 

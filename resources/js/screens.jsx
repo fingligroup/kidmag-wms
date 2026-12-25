@@ -110,7 +110,7 @@ export function Orders({ rows, context }) {
             <Filter label="Площадка" value={platform} options={[['Ozon', 'Ozon']]} change={setPlatform} />
             <Filter label="Кабинет" value={account} options={workspace.accounts.map(a => [a.id, a.name])} change={setAccount} />
             <Filter label="Категория" value={category} options={categories.map(c => [c, c])} change={setCategory} />
-            <Filter label="Состояние" value={status} options={Object.entries(states).filter(([id]) => id !== 'withdrawn').map(([id, [label]]) => [id, label])} change={setStatus} />
+            <Filter label="Статус" value={status} options={Object.entries(states).filter(([id]) => id !== 'withdrawn').map(([id, [label]]) => [id, label])} change={setStatus} />
             <TextField size="small" value={search} onChange={e => setSearch(e.target.value)} placeholder="Заказ, товар или артикул"
                 slotProps={{ input: { startAdornment: <Search color="action" sx={{ mr: 1 }} /> } }} />
         </div>
@@ -125,7 +125,7 @@ export function Orders({ rows, context }) {
             indeterminate={chosen.length > 0 && chosen.length < eligible.length} disabled={!eligible.length}
             onChange={(_, checked) => check(eligible.map(row => row.id), checked)}
             slotProps={{ input: { 'aria-label': 'Выбрать все доступные заказы' } }} />,
-            'Отправление', 'Изображение', 'Маркетплейс', '1С', 'Площадка и кабинет', 'Срок отгрузки', 'Состояние']}>
+            'Отправление', 'Изображение', 'Маркетплейс', '1С', 'Площадка и кабинет', 'Срок отгрузки', 'Статус']}>
             {matches.map(order => <TableRow key={order.id} hover>
                 <TableCell padding="checkbox"><Checkbox disabled={!eligible.includes(order)} checked={chosen.includes(order)}
                     onChange={(_, checked) => check([order.id], checked)} slotProps={{ input: { 'aria-label': 'Выбрать заказ ' + order.posting } }} /></TableCell>
@@ -143,7 +143,7 @@ export function Orders({ rows, context }) {
 
 export function Lists({ context: { workspace, setModal } }) {
     return <Paper className="panel">
-        <Grid headers={['Лист', 'Тип доставки', 'Дата сборки', 'Состояние', 'Собрано', 'Действия']}>
+        <Grid headers={['Лист', 'Тип доставки', 'Дата сборки', 'Статус', 'Собрано', 'Действия']}>
             {workspace.lists.map(list => {
                 const rows = list.rows;
                 const count = rows.filter(order => ['simulated', 'done'].includes(order.status)).length;
@@ -180,7 +180,7 @@ export function Exchange({ workspace }) {
 
 export function missing(row) {
     const labels = { photo: 'Изображение', article: 'Артикул маркетплейса', oneName: 'Название 1С',
-        oneArticle: 'Артикул 1С', barcode: 'Штрихкод', gtin: 'GTIN' };
+        oneArticle: 'Артикул 1С', barcode: 'Штрихкод' };
     const fields = Object.keys(labels).filter(key => row.products.some(p => !p[key])).map(key => labels[key]);
     if (!row.entity) fields.push('Юрлицо');
     if (!row.deadline) fields.push('Срок отгрузки');
@@ -198,7 +198,7 @@ export function Issues({ rows, context: { setModal } }) {
             <Button variant={!attention ? 'contained' : 'outlined'} onClick={() => setAttention(false)}>Проблемные отправления · {invalid.length}</Button>
             <Button variant={attention ? 'contained' : 'outlined'} onClick={() => setAttention(true)}>Требуют внимания · {problems.length}</Button>
         </div>
-        <Grid headers={['Отправление', 'Товар', attention ? 'Причина' : 'Недостающие данные', attention ? 'Исходный лист' : 'Состояние', 'Действия']}>
+        <Grid headers={['Отправление', 'Товар', attention ? 'Причина' : 'Недостающие данные', attention ? 'Исходный лист' : 'Статус', 'Действия']}>
             {items.map(row => <TableRow key={row.id}><TableCell>{row.posting}</TableCell>
                 <TableCell>{row.products.map(p => p.name).join(', ')}</TableCell>
                 <TableCell>{attention ? row.issue || states[row.status][0] : missing(row).join(', ')}</TableCell>
@@ -260,7 +260,7 @@ function DeploymentSettings({ api, busy, run }) {
             Установленная версия {deployment?.version ?? '—'}
         </Typography>
         {unavailable && <Alert severity="warning" sx={{ mb: 2 }}>
-            Состояние обновления пока недоступно. Запрос будет повторён автоматически.
+            Статус обновления пока недоступен. Запрос будет повторён автоматически.
         </Alert>}
         {!unavailable && deployment && !deployment.ready && <Alert severity="warning" sx={{ mb: 2 }}>
             Планировщик ISPmanager не запускался последние три минуты. Проверьте задание на сервере.
@@ -425,7 +425,10 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
 
     const detail = workspace.lists.find(list => list.id === modal?.detail);
     const statusEdit = modal?.statusEdit;
-    const dismiss = statusEdit ? () => setModal({ detail: statusEdit.listId }) : close;
+    const orderList = workspace.lists.find(list => list.id === modal?.order?.list_id);
+    const orderRow = orderList?.rows.find(row => row.id === modal.order.id);
+    const dismiss = statusEdit ? () => setModal(statusEdit.back) : close;
+    const editStatus = (listId, row) => setModal({ statusEdit: { listId, row, target: 'assigned', back: modal } });
     const draft = modal?.draft;
     const markingAccount = modal?.markingAccount;
     const worker = modal?.worker;
@@ -440,15 +443,15 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     current_status: statusEdit.row.status,
                 });
                 await refresh();
-                setModal({ detail: statusEdit.listId });
+                setModal(statusEdit.back.detail ? statusEdit.back : null);
                 flash(statusEdit.target === 'assigned' ? 'Сборка сброшена. Строка снова ожидает сборки.'
-                    : statusEdit.target === 'new' ? 'Отправление возвращено в очередь заказов.' : 'Состояние изменено.');
+                    : statusEdit.target === 'new' ? 'Отправление возвращено в очередь заказов.' : 'Статус изменён.');
             });
         }}>
-            <DismissibleDialogTitle onClose={dismiss}>Состояние отправления №{statusEdit.row.posting}</DismissibleDialogTitle>
+            <DismissibleDialogTitle onClose={dismiss}>Статус отправления №{statusEdit.row.posting}</DismissibleDialogTitle>
             <DialogContent><div className="form">
                 <Status value={statusEdit.row.status} />
-                <TextField select label="Новое состояние" value={statusEdit.target}
+                <TextField select label="Новый статус" value={statusEdit.target}
                     onChange={event => setModal({ statusEdit: { ...statusEdit, target: event.target.value } })}>
                     <MenuItem value="assigned">Ожидает сборки · начать заново на этом листе</MenuItem>
                     <MenuItem value="new">Новый заказ · вернуть в очередь заказов</MenuItem>
@@ -498,7 +501,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
             <DismissibleDialogTitle onClose={dismiss}>Сборочный лист · черновик</DismissibleDialogTitle>
             <DialogContent>
                 <p>Дата сборки {pickDate(draft)} · заказов {draft.rows.length} · {deliveryLabel(draft.delivery)}</p>
-                <Grid headers={['Отправление', 'Изображение', 'Артикул маркетплейса', 'Артикул и название 1С', 'Площадка и кабинет', 'Срок отгрузки', 'Состояние']}>
+                <Grid headers={['Отправление', 'Изображение', 'Артикул маркетплейса', 'Артикул и название 1С', 'Площадка и кабинет', 'Срок отгрузки', 'Статус']}>
                     {draft.rows.map(row => itemCells(row, true))}
                 </Grid>
             </DialogContent>
@@ -515,14 +518,12 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
             <DismissibleDialogTitle onClose={dismiss}>Лист №{detail.id} · версия 1</DismissibleDialogTitle>
             <DialogContent>
                 <p>{deliveryLabel(detail.delivery)} · {pickDate(detail)}</p>
-                <Grid headers={['Отправление', 'Товар', 'Состояние', 'Причина', 'Действия']}>
+                <Grid headers={['Отправление', 'Товар', 'Статус', 'Причина', 'Действия']}>
                     {detail.rows.map(row => <TableRow key={row.id}>
                         <TableCell>{row.posting}</TableCell>
                         <TableCell>{row.products.map(p => (p.oneName || p.name) + ' × ' + p.quantity).join(', ')}</TableCell>
                         <TableCell><Status value={row.status} /></TableCell><TableCell>{row.issue || '—'}</TableCell>
-                        <TableCell>{row.can_edit_status && <Button onClick={() => setModal({
-                            statusEdit: { listId: detail.id, row, target: 'assigned' },
-                        })}>Изменить состояние</Button>}</TableCell>
+                        <TableCell>{row.can_edit_status && <Button onClick={() => editStatus(detail.id, row)}>Изменить статус</Button>}</TableCell>
                     </TableRow>)}
                 </Grid>
             </DialogContent>
@@ -623,16 +624,17 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     <Photo product={product} />
                     <div className="product-fields">
                         {Object.entries({ article: 'Артикул маркетплейса', oneArticle: 'Артикул 1С', oneName: 'Название 1С',
-                            barcode: 'Товарный штрихкод', gtin: 'GTIN', category: 'Категория', variant: 'Вариант или цвет', photo: 'Изображение (HTTPS)' })
+                            barcode: 'Товарный штрихкод', category: 'Категория', variant: 'Вариант или цвет', photo: 'Изображение (HTTPS)' })
                             .filter(([key]) => key !== 'photo' || product.photo !== '/bicycle.svg')
                             .map(([key, label]) => <TextField key={key} name={product.id + '.' + key} label={label}
                                 defaultValue={product[key] || ''} size="small" slotProps={{ input: { readOnly: modal.order.status !== 'new' } }} />)}
                     </div>
                 </div>)}
             </DialogContent>
-            {['new', 'simulated', 'deferred', 'issue'].includes(modal.order.status) && <DialogActions>
+            {(orderRow?.can_edit_status || ['new', 'simulated', 'deferred', 'issue'].includes(modal.order.status)) && <DialogActions>
                 {modal.order.status === 'new' && <Button disabled={busy} type="submit" variant="contained">Сохранить</Button>}
-                {['simulated', 'deferred', 'issue'].includes(modal.order.status) && <Button disabled={busy} onClick={() => run(async () => {
+                {orderRow?.can_edit_status && <Button disabled={busy} onClick={() => editStatus(orderList.id, orderRow)}>Изменить статус</Button>}
+                {['simulated', 'deferred', 'issue'].includes(modal.order.status) && !orderRow && <Button disabled={busy} onClick={() => run(async () => {
                     await api('shipments/' + modal.order.id + '/reopen', 'POST'); await refresh(); close(); flash('Отправление возвращено в очередь.');
                 })}>Вернуть в очередь</Button>}
             </DialogActions>}

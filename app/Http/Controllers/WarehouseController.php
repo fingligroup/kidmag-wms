@@ -377,9 +377,9 @@ class WarehouseController extends Controller
             $query = DB::table('shipments')->where('id', $id)->where('list_id', $number);
             $row = (clone $query)->lockForUpdate()->first();
             abort_unless($row, 409, 'Строка больше не относится к этому листу.');
-            abort_unless($this->canEditListRow($row), 409, 'Состояние отправления больше нельзя изменить.');
+            abort_unless($this->canEditListRow($row), 409, 'Статус отправления больше нельзя изменить.');
             abort_unless($row->status === $fields['current_status'] && (int) $row->picking_revision === (int) $fields['picking_revision'],
-                409, 'Состояние изменилось. Обновите лист и повторите действие.');
+                409, 'Статус изменился. Обновите лист и повторите действие.');
 
             $status = $fields['status'];
             $revision = (int) $row->picking_revision + 1;

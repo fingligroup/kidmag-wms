@@ -92,7 +92,7 @@ class TerminalController extends Controller
             $row = $query->lockForUpdate()->first();
             abort_unless($row, 404, 'Строка не найдена.');
             abort_unless((int) $row->picking_revision === (int) ($body['picking_revision'] ?? 0), 409,
-                'Менеджер изменил состояние задания. Обновите лист и отсканируйте строку заново.');
+                'Менеджер изменил статус задания. Обновите лист и отсканируйте строку заново.');
             $existing = DB::table('picking_events')->where('id', $body['id'])->first();
             if ($existing) {
                 abort_unless((int) $existing->worker_id === $worker && (int) $existing->shipment_id === (int) $row->id,
@@ -154,8 +154,7 @@ class TerminalController extends Controller
         foreach ($expected as $index => $product) {
             $scan = $scans[$index];
             abort_unless($scan['barcode'] === $product['barcode'], 422, 'Товарный штрихкод не совпадает.');
-            abort_if($product['marked'] === null, 422, 'Менеджеру нужно уточнить требование маркировки товара.');
-            if ($product['marked'] === true) {
+            if (($product['marked'] ?? null) !== false) {
                 $mark = $scan['mark'] ?? '';
                 $code = $this->markForProduct($mark, $product);
                 abort_if(in_array($code, $codes, true), 422, 'Код маркировки уже отсканирован.');
@@ -204,7 +203,7 @@ class TerminalController extends Controller
         $index = (int) $body['unit'];
         foreach (json_decode($row->products, true, flags: JSON_THROW_ON_ERROR) as $product) {
             if ($index < $product['quantity']) {
-                abort_unless($product['marked'] === true, 422, 'Для этой единицы код маркировки не требуется.');
+                abort_if(($product['marked'] ?? null) === false, 422, 'Для этой единицы код маркировки не требуется.');
                 $account = DB::table('marketplace_accounts')->find($row->account_id);
                 $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)]);
                 return ['demo' => $account->client_id === 'demo'];
@@ -217,9 +216,10 @@ class TerminalController extends Controller
     private function markForProduct(string $mark, array $product): string
     {
         $code = Marking::identificationCode($mark);
-        abort_unless(preg_match('/\A[0-9]{14}\z/', (string) $product['gtin'])
-            && preg_match('/\A01'.preg_quote($product['gtin'], '/').'21[^\x00-\x1f]{1,56}\z/', $code),
-            422, 'Проверьте Data Matrix и GTIN товара.');
+        abort_unless(preg_match('/\A01([0-9]{14})21[^\x00-\x1f]{1,56}\z/', $code, $parts),
+            422, 'Отсканируйте Data Matrix с GTIN товара.');
+        $expectedGtin = (string) ($product['gtin'] ?? '');
+        abort_if($expectedGtin !== '' && $expectedGtin !== $parts[1], 422, 'GTIN в Data Matrix не совпадает с GTIN товара.');
         return $code;
     }
 
