@@ -444,8 +444,8 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 });
                 await refresh();
                 setModal(statusEdit.back.detail ? statusEdit.back : null);
-                flash(statusEdit.target === 'assigned' ? 'Сборка сброшена. Строка снова ожидает сборки.'
-                    : statusEdit.target === 'new' ? 'Отправление возвращено в очередь заказов.' : 'Статус изменён.');
+                flash(statusEdit.target === 'new' ? 'Отправление возвращено в очередь заказов.'
+                    : statusEdit.target === 'assigned' ? 'Отправление ожидает сборки на этом листе.' : 'Статус изменён.');
             });
         }}>
             <DismissibleDialogTitle onClose={dismiss}>Статус отправления №{statusEdit.row.posting}</DismissibleDialogTitle>
@@ -453,8 +453,9 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 <Status value={statusEdit.row.status} />
                 <TextField select label="Новый статус" value={statusEdit.target}
                     onChange={event => setModal({ statusEdit: { ...statusEdit, target: event.target.value } })}>
-                    <MenuItem value="assigned">Ожидает сборки · начать заново на этом листе</MenuItem>
-                    <MenuItem value="new">Новый заказ · вернуть в очередь заказов</MenuItem>
+                    <MenuItem value="assigned">{statusEdit.row.status === 'withdrawn'
+                        ? 'Ожидает сборки · вернуть на этот лист' : 'Ожидает сборки · начать заново на этом листе'}</MenuItem>
+                    {statusEdit.row.status !== 'withdrawn' && <MenuItem value="new">Новый заказ · вернуть в очередь заказов</MenuItem>}
                     <MenuItem value="deferred">Отложено</MenuItem>
                     <MenuItem value="issue">Проблема на складе</MenuItem>
                 </TextField>
@@ -469,7 +470,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
         </Box>}
         {modal?.removeList && <>
             <DismissibleDialogTitle onClose={dismiss}>Удалить сборочный лист №{modal.removeList}?</DismissibleDialogTitle>
-            <DialogContent>Заказы, ожидающие сборки, вернутся в очередь.</DialogContent>
+            <DialogContent>Заказы, ожидающие сборки, и тестовые сборки вернутся в очередь.</DialogContent>
             <DialogActions><Button onClick={close}>Отмена</Button>
                 <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
                     try {

@@ -119,7 +119,7 @@ class ListDeletionAndMarkingTest extends TestCase
             'id' => Str::uuid()->toString(), 'event' => 'complete',
             'scans' => [['barcode' => '2050000111111', 'mark' => '010205000011111121DEMO']],
         ]), $headers)->assertConflict();
-        $this->deleteJson("/wms/lists/{$number}")->assertConflict();
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.0.can_delete', true);
         $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertOk()
             ->assertJsonPath('rows.0.status', 'assigned')->assertJsonPath('rows.0.picking_revision', 1);
         $this->postJson('/api/v1/tsd/events', array_replace($working, [
@@ -128,7 +128,7 @@ class ListDeletionAndMarkingTest extends TestCase
         $this->putJson($url, ['status' => 'new', 'picking_revision' => 1, 'current_status' => 'working'])->assertOk();
         $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertOk()->assertJsonCount(0, 'rows');
         $this->getJson('/wms/workspace')->assertJsonPath('lists.0.rows.0.status', 'withdrawn')
-            ->assertJsonPath('lists.0.rows.0.can_edit_status', false);
+            ->assertJsonPath('lists.0.rows.0.can_edit_status', true);
         $this->assertDatabaseHas('shipments', ['id' => 1, 'list_id' => null, 'status' => 'new']);
     }
 
@@ -141,6 +141,57 @@ class ListDeletionAndMarkingTest extends TestCase
                 'status' => 'assigned', 'picking_revision' => 0, 'current_status' => $status,
             ])->assertConflict();
         }
+        $this->deleteJson("/wms/lists/{$number}")->assertConflict();
+    }
+
+    public function test_manager_can_reset_a_test_assembly_restore_a_withdrawn_row_and_delete_the_list(): void
+    {
+        $number = $this->postJson('/wms/lists', ['ids' => [1, 2]])->assertOk()->json('number');
+        $headers = ['Authorization' => 'Bearer '.$this->terminalToken()];
+        $this->postJson('/api/v1/tsd/events', [
+            'id' => Str::uuid()->toString(), 'shipment_id' => 1, 'row_code' => "L{$number}-1",
+            'event' => 'complete', 'picking_revision' => 0,
+            'scans' => [['barcode' => '2050000111111', 'mark' => '010205000011111121DEMO']],
+        ], $headers)->assertOk()->assertJsonPath('status', 'simulated');
+        DB::table('shipments')->where('id', 1)->update(['external_status' => 'awaiting_deliver']);
+        $this->putJson("/wms/lists/{$number}/rows/2/status", [
+            'status' => 'new', 'picking_revision' => 0, 'current_status' => 'assigned',
+        ])->assertOk();
+        $this->getJson('/wms/workspace')
+            ->assertJsonPath('lists.0.rows.0.status', 'simulated')
+            ->assertJsonPath('lists.0.rows.0.can_edit_status', true)
+            ->assertJsonPath('lists.0.rows.1.status', 'withdrawn')
+            ->assertJsonPath('lists.0.rows.1.can_edit_status', true)
+            ->assertJsonPath('lists.0.can_delete', true);
+
+        $this->putJson("/wms/lists/{$number}/rows/1/status", [
+            'status' => 'assigned', 'picking_revision' => 0, 'current_status' => 'simulated',
+        ])->assertOk()->assertJsonPath('picking_revision', 1);
+        $this->putJson("/wms/lists/{$number}/rows/2/status", [
+            'status' => 'assigned', 'picking_revision' => 1, 'current_status' => 'withdrawn',
+        ])->assertOk()->assertJsonPath('picking_revision', 2);
+        $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertJsonCount(2, 'rows')
+            ->assertJsonPath('rows.1.status', 'assigned')->assertJsonPath('rows.1.picking_revision', 2);
+
+        $this->deleteJson("/wms/lists/{$number}")->assertOk();
+        $this->getJson("/api/v1/tsd/lists/{$number}", $headers)->assertStatus(410);
+        $this->assertDatabaseHas('shipments', ['id' => 1, 'list_id' => null, 'status' => 'new']);
+        $this->assertDatabaseHas('shipments', ['id' => 2, 'list_id' => null, 'status' => 'new']);
+    }
+
+    public function test_deleting_a_test_list_keeps_a_withdrawn_order_on_its_new_list(): void
+    {
+        $number = $this->postJson('/wms/lists', ['ids' => [1, 2]])->assertOk()->json('number');
+        DB::table('shipments')->where('id', 1)->update(['status' => 'simulated']);
+        $url = "/wms/lists/{$number}/rows/2/status";
+        $this->putJson($url, ['status' => 'new', 'picking_revision' => 0, 'current_status' => 'assigned'])->assertOk();
+        $other = $this->postJson('/wms/lists', ['ids' => [2]])->assertOk()->json('number');
+        $this->getJson('/wms/workspace')->assertJsonPath('lists.1.rows.1.can_edit_status', false);
+        $this->putJson($url, ['status' => 'assigned', 'picking_revision' => 1, 'current_status' => 'withdrawn'])->assertConflict();
+
+        $this->deleteJson("/wms/lists/{$number}")->assertOk();
+        $this->assertDatabaseHas('shipments', ['id' => 1, 'list_id' => null, 'status' => 'new']);
+        $this->assertDatabaseHas('shipments', ['id' => 2, 'list_id' => $other, 'status' => 'assigned']);
     }
 
     private function terminalToken(): string

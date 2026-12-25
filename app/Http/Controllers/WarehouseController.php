@@ -58,17 +58,18 @@ class WarehouseController extends Controller
             ]),
             'orders' => $orders,
             'lists' => DB::table('picking_lists')->whereNull('deleted_at')->orderByDesc('id')->get()->map(function ($list) use ($orders) {
+                $attached = $orders->where('list_id', $list->id);
                 $list->rows = $list->snapshot ? json_decode($list->snapshot, true, flags: JSON_THROW_ON_ERROR)
-                    : $orders->where('list_id', $list->id)->values()->map(fn ($row) => (array) $row)->all();
+                    : $attached->values()->map(fn ($row) => (array) $row)->all();
                 foreach ($list->rows as &$row) {
                     $current = $orders->firstWhere('id', $row['id']);
                     $row['status'] = $current && $current->list_id == $list->id ? $current->status : 'withdrawn';
                     $row['issue'] = $current && $current->list_id == $list->id ? $current->issue : null;
-                    $row['can_edit_status'] = $current && $current->list_id == $list->id && $this->canEditListRow($current);
+                    $row['can_edit_status'] = $current && $this->canEditListRow($current, (int) $list->id);
                     $row['picking_revision'] = $current?->picking_revision ?? 0;
                 }
                 unset($row);
-                $list->can_delete = $this->canDeleteList($list, collect($list->rows)->map(fn ($row) => (object) $row));
+                $list->can_delete = $this->canDeleteList($list, $attached);
                 unset($list->snapshot, $list->deleted_at);
                 return $list;
             }),
@@ -326,11 +327,12 @@ class WarehouseController extends Controller
             abort_unless($query->update(['deleted_at' => now()]), 404, 'Сборочный лист не найден.');
             $list = DB::table('picking_lists')->find($number);
             $shipments = DB::table('shipments')->where('list_id', $number);
-            $rows = (clone $shipments)->orderBy('id')->lockForUpdate()->get(['id', 'status', 'picking_revision']);
-            abort_unless($this->canDeleteList($list, $rows), 409, 'Сборка уже началась. Лист нельзя удалить.');
+            $rows = (clone $shipments)->orderBy('id')->lockForUpdate()->get(['id', 'status']);
+            abort_unless($this->canDeleteList($list, $rows), 409, 'На листе есть заказы в работе или с результатами рабочей сборки.');
 
-            (clone $shipments)->where('status', 'assigned')->update([
+            (clone $shipments)->whereIn('status', ['assigned', 'simulated'])->update([
                 'list_id' => null, 'status' => 'new', 'issue' => null, 'updated_at' => now(),
+                'picking_revision' => DB::raw('picking_revision + 1'),
             ]);
             $shipments->where('status', 'canceled')->update(['list_id' => null]);
 
@@ -340,27 +342,24 @@ class WarehouseController extends Controller
 
     private function canDeleteList(object $list, Collection $rows): bool
     {
-        if (!$rows->every(fn ($row) => in_array($row->status, ['assigned', 'canceled'], true))) {
+        if (!$rows->every(fn ($row) => in_array($row->status, ['assigned', 'simulated', 'canceled'], true))) {
             return false;
-        }
-        $snapshot = $list->snapshot ?? null;
-        if ($snapshot) {
-            $issued = collect(json_decode($snapshot, true, flags: JSON_THROW_ON_ERROR))->keyBy('id');
-            if ($issued->count() !== $rows->count() || $rows->contains(
-                fn ($row) => (int) $row->picking_revision !== (int) ($issued->get($row->id)['picking_revision'] ?? 0)
-            )) {
-                return false;
-            }
         }
         $canceled = $rows->where('status', 'canceled')->pluck('id');
         return $canceled->isEmpty() || !DB::table('picking_events')->whereIn('shipment_id', $canceled)
             ->where('created_at', '>=', $list->created_at)->exists();
     }
 
-    private function canEditListRow(object $row): bool
+    private function canEditListRow(object $row, int $number): bool
     {
-        return in_array($row->status, ['assigned', 'working', 'deferred', 'issue', 'simulated'], true)
-            && in_array($row->external_status, [null, 'awaiting_packaging'], true);
+        if ($row->external_status === 'cancelled') {
+            return false;
+        }
+        if ($row->list_id === null) {
+            return $row->status === 'new';
+        }
+        return (int) $row->list_id === $number
+            && in_array($row->status, ['assigned', 'working', 'deferred', 'issue', 'simulated'], true);
     }
 
     public function setListRowStatus(Request $request, int $number, int $id): array
@@ -374,12 +373,23 @@ class WarehouseController extends Controller
         ]);
 
         return DB::transaction(function () use ($request, $number, $id, $fields) {
-            $query = DB::table('shipments')->where('id', $id)->where('list_id', $number);
-            $row = (clone $query)->lockForUpdate()->first();
-            abort_unless($row, 409, 'Строка больше не относится к этому листу.');
-            abort_unless($this->canEditListRow($row), 409, 'Статус отправления больше нельзя изменить.');
-            abort_unless($row->status === $fields['current_status'] && (int) $row->picking_revision === (int) $fields['picking_revision'],
+            $listQuery = DB::table('picking_lists')->where('id', $number)->whereNull('deleted_at');
+            if (DB::getDriverName() === 'sqlite') {
+                $listQuery->update(['deleted_at' => null]);
+            }
+            $list = $listQuery->lockForUpdate()->first();
+            abort_unless($list, 404, 'Сборочный лист не найден.');
+
+            $query = DB::table('shipments')->where('id', $id);
+            $row = $query->lockForUpdate()->first();
+            $attached = $row && (int) $row->list_id === $number;
+            abort_unless($row && ($attached || collect(json_decode($list->snapshot ?? '[]', true, flags: JSON_THROW_ON_ERROR))->contains('id', $id)),
+                409, 'Строка не относится к этому листу.');
+            abort_unless($this->canEditListRow($row, $number), 409, 'Статус отправления больше нельзя изменить.');
+            $currentStatus = $attached ? $row->status : 'withdrawn';
+            abort_unless($currentStatus === $fields['current_status'] && (int) $row->picking_revision === (int) $fields['picking_revision'],
                 409, 'Статус изменился. Обновите лист и повторите действие.');
+            abort_if(!$attached && $fields['status'] === 'new', 409, 'Отправление уже в очереди заказов.');
 
             $status = $fields['status'];
             $revision = (int) $row->picking_revision + 1;
@@ -391,7 +401,8 @@ class WarehouseController extends Controller
                 'updated_at' => now(),
             ]);
             $description = match ($status) {
-                'assigned' => "Менеджер сбросил сборку строки листа №{$number}",
+                'assigned' => $attached ? "Менеджер сбросил сборку строки листа №{$number}"
+                    : "Менеджер вернул отправление на лист №{$number}",
                 'new' => "Менеджер вернул отправление из листа №{$number} в очередь заказов",
                 'deferred' => 'Менеджер отложил задание',
                 'issue' => 'Менеджер указал причину: '.$fields['reason'],
