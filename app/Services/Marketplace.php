@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 
 enum OzonOperation: string
 {
@@ -24,6 +25,8 @@ enum OzonOperation: string
 final class Marketplace
 {
     private const OZON_URL = 'https://api-seller.ozon.ru';
+
+    public function __construct(private Journal $journal) {}
 
     public function testMode(): bool
     {
@@ -50,10 +53,10 @@ final class Marketplace
         ], 'Прочитать список отправлений Ozon')['data'];
     }
 
-    public function shipment(object $account, string $posting): array
+    public function shipment(object $account, string $posting, ?int $actorId = null, ?string $operationId = null): array
     {
         return $this->dispatch($account, OzonOperation::GetShipment, ['posting_number' => $posting],
-            'Прочитать статус отправления Ozon')['data'];
+            'Прочитать статус отправления Ozon', $operationId, actorId: $actorId)['data'];
     }
 
     public function productCards(object $account, array $articles): array
@@ -67,7 +70,7 @@ final class Marketplace
         return $response['items'];
     }
 
-    public function ship(object $account, string $posting, array $products, string $operationId): array
+    public function ship(object $account, string $posting, array $products, string $operationId, ?int $actorId = null): array
     {
         return $this->dispatch($account, OzonOperation::Ship, [
             'posting_number' => $posting,
@@ -76,7 +79,7 @@ final class Marketplace
                 'quantity' => $product['quantity'],
             ], $products)]],
         ], "Подтвердить сборку отправления Ozon №{$posting}", $operationId,
-            $account->client_id === 'demo' || collect($products)->every(fn (array $product) => $product['marked'] === false));
+            $account->client_id === 'demo' || collect($products)->every(fn (array $product) => $product['marked'] === false), $actorId);
     }
 
     private function dispatch(
@@ -86,20 +89,23 @@ final class Marketplace
         string $description,
         ?string $operationId = null,
         bool $liveAllowed = false,
+        ?int $actorId = null,
     ): array {
+        $actorId ??= request()->user()?->id;
         if (!$operation->changesData()) {
-            return $this->send($account, $operation, $payload);
+            return $this->send($account, $operation, $payload, $description, $operationId, $actorId);
         }
 
-        return $this->withModeLock(LOCK_SH, function () use ($account, $operation, $payload, $description, $operationId, $liveAllowed) {
+        return $this->withModeLock(LOCK_SH, function () use ($account, $operation, $payload, $description, $operationId, $liveAllowed, $actorId) {
             if (!$this->testMode()) {
                 abort_unless($liveAllowed, 422, 'Рабочая сборка недоступна без подтверждения требований маркировки.');
-                return $this->send($account, $operation, $payload);
+                return $this->send($account, $operation, $payload, $description, $operationId, $actorId);
             }
 
             $line = json_encode([
                 'timestamp' => now()->toIso8601String(),
                 'operation_id' => $operationId,
+                'actor_id' => $actorId,
                 'description' => $description,
                 'account' => $account->name,
                 'request' => [
@@ -118,23 +124,49 @@ final class Marketplace
         });
     }
 
-    private function send(object $account, OzonOperation $operation, array $payload): array
-    {
+    private function send(
+        object $account,
+        OzonOperation $operation,
+        array $payload,
+        string $description,
+        ?string $operationId,
+        ?int $actorId,
+    ): array {
         if ($account->client_id === 'demo') {
             return ['outcome' => 'demo', 'data' => []];
         }
 
-        $response = Http::asJson()->acceptJson()
+        $entry = [
+            'timestamp' => now()->toIso8601String(),
+            'operation_id' => $operationId,
+            'actor_id' => $actorId,
+            'description' => $description,
+            'account' => $account->name,
+            'request' => [
+                'method' => 'POST',
+                'url' => self::OZON_URL.$operation->value,
+                'body' => $payload,
+            ],
+        ];
+
+        $client = Http::asJson()->acceptJson()
             ->withOptions([
                 'allow_redirects' => false,
                 'curl' => PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')
                     ? [CURLOPT_SSL_OPTIONS => CURLSSLOPT_NATIVE_CA] : [],
             ])
             ->timeout(12)
-            ->withHeaders(['Client-Id' => $account->client_id, 'Api-Key' => Crypt::decryptString($account->api_key)])
-            ->post(self::OZON_URL.$operation->value, $payload);
+            ->withHeaders(['Client-Id' => $account->client_id, 'Api-Key' => Crypt::decryptString($account->api_key)]);
+
+        try {
+            $response = $client->post($entry['request']['url'], $payload);
+        } catch (Throwable $error) {
+            $this->journal->record($entry + ['outcome' => 'unconfirmed']);
+            throw $error;
+        }
 
         if (!$response->successful() || !is_array($response->json()) || isset($response->json()['error'])) {
+            $this->journal->record($entry + ['outcome' => 'failed', 'http_status' => $response->status()]);
             $message = match ($response->status()) {
                 401 => 'Проверьте Client ID и API-ключ.',
                 403 => str_contains(strtolower((string) $response->json('message')), 'deactivated')
@@ -146,6 +178,7 @@ final class Marketplace
             throw new RuntimeException('Ozon HTTP '.$response->status().' — '.$message);
         }
 
+        $this->journal->record($entry + ['outcome' => 'sent', 'http_status' => $response->status()]);
         return ['outcome' => 'sent', 'data' => $response->json()];
     }
 

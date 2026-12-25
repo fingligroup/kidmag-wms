@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\Catalog;
+use App\Services\Journal;
 use App\Services\Marketplace;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -37,7 +38,7 @@ class WarehouseController extends Controller
         return ['csrf' => csrf_token()];
     }
 
-    public function workspace(Request $request, Marketplace $marketplace): array
+    public function workspace(Request $request, Marketplace $marketplace, Journal $journal): array
     {
         $this->manager($request);
         $orders = DB::table('shipments as s')->join('marketplace_accounts as a', 'a.id', '=', 's.account_id')
@@ -49,6 +50,7 @@ class WarehouseController extends Controller
         return [
             'user' => $request->user()->name,
             'test_mode' => $marketplace->testMode(),
+            'journal_enabled' => $journal->enabled(),
             'git_updates' => (bool) config('wms.git_updates'),
             'catalog' => DB::table('wms_settings')->where('id', 1)->first([
                 'catalog_url', 'catalog_synced_at', 'catalog_count', 'catalog_error',
@@ -89,6 +91,29 @@ class WarehouseController extends Controller
         $marketplace->setTestMode($request->boolean('test_mode'));
 
         return ['test_mode' => $marketplace->testMode()];
+    }
+
+    public function journalSettings(Request $request): array
+    {
+        $this->manager($request);
+        $request->validate(['journal_enabled' => 'required|boolean']);
+        $enabled = $request->boolean('journal_enabled');
+        DB::table('wms_settings')->where('id', 1)->update(['journal_enabled' => $enabled]);
+
+        return ['journal_enabled' => $enabled];
+    }
+
+    public function journal(Request $request, Journal $journal): array
+    {
+        $this->manager($request);
+        abort_unless($journal->enabled(), 404, 'Раздел «Журнал» выключен.');
+        $filters = $request->validate([
+            'source' => 'sometimes|in:activity,picking,test',
+            'cursor' => 'sometimes|integer|min:0|max:'.PHP_INT_MAX,
+        ]);
+        $cursor = isset($filters['cursor']) ? (int) $filters['cursor'] : null;
+
+        return $journal->page($filters['source'] ?? 'activity', $cursor);
     }
 
     public function catalogSettings(Request $request): array

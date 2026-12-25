@@ -15,6 +15,7 @@ class DeploymentTest extends TestCase
         $this->app->useStoragePath($storage);
         $directory = $storage.'/app/deployment';
         File::ensureDirectoryExists($directory);
+        File::ensureDirectoryExists($storage.'/logs');
         touch($directory.'/lock');
         touch($directory.'/traffic.lock');
         config(['wms.git_updates' => true]);

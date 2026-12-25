@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
+use App\Services\Journal;
 use App\Services\Marketplace;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
@@ -14,23 +16,6 @@ use Tests\TestCase;
 class TestModeTest extends TestCase
 {
     use RefreshDatabase;
-
-    private string $scratch;
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-        $this->scratch = sys_get_temp_dir().DIRECTORY_SEPARATOR.'kidmag-'.Str::uuid();
-        File::makeDirectory($this->scratch.'/app', 0755, true);
-        File::makeDirectory($this->scratch.'/logs', 0755, true);
-        $this->app->useStoragePath($this->scratch);
-    }
-
-    protected function tearDown(): void
-    {
-        File::deleteDirectory($this->scratch);
-        parent::tearDown();
-    }
 
     public function test_test_mode_dispatches_a_read_post_but_logs_the_write_with_its_request(): void
     {
@@ -63,6 +48,11 @@ class TestModeTest extends TestCase
         $this->assertSame('sent', $marketplace->ship($account, '1701', $products, 'operation-2')['outcome']);
         Http::assertSentCount(2);
         $this->assertSame($raw, File::get($path));
+        $activity = app(Journal::class)->page('activity', null)['entries'];
+        $this->assertSame('sent', $activity[0]['outcome']);
+        $this->assertSame('operation-2', $activity[0]['operation_id']);
+        $this->assertSame(200, $activity[0]['http_status']);
+        $this->assertArrayNotHasKey('headers', $activity[0]['request']);
     }
 
     public function test_terminal_replays_the_same_completion_without_another_log_entry(): void
@@ -88,5 +78,49 @@ class TestModeTest extends TestCase
         Http::assertNothingSent();
         $this->assertCount(1, file(storage_path('logs/marketplace-test.log'), FILE_IGNORE_NEW_LINES));
         $this->assertDatabaseCount('picking_events', 1);
+
+        // Older files identify the worker through the picking event, without an actor_id field.
+        $path = storage_path('logs/marketplace-test.log');
+        $legacy = json_decode(File::get($path), true, flags: JSON_THROW_ON_ERROR);
+        unset($legacy['actor_id']);
+        File::put($path, json_encode($legacy, JSON_THROW_ON_ERROR).PHP_EOL);
+        $worker = DB::table('users')->where('email', 'worker@kidmag.local')->value('name');
+        $this->actingAs(User::factory()->create(['role' => 'manager']));
+        $this->putJson('/wms/settings/journal', ['journal_enabled' => true])->assertOk();
+        $this->getJson('/wms/journal?source=test')->assertOk()
+            ->assertJsonPath('entries.0.actor', $worker)
+            ->assertJsonPath('entries.0.outcome', 'simulated')
+            ->assertJsonPath('entries.0.request.body.posting_number', '1701')
+            ->assertJsonMissingPath('entries.0.request.headers');
+        $this->getJson('/wms/journal?source=picking')->assertOk()
+            ->assertJsonPath('entries.0.actor', $worker)
+            ->assertJsonPath('entries.0.operation_id', $event['id']);
+    }
+
+    public function test_journal_visibility_and_file_paging(): void
+    {
+        $this->getJson('/wms/journal')->assertUnauthorized();
+        $this->actingAs(User::factory()->create(['role' => 'worker']));
+        $this->getJson('/wms/journal')->assertForbidden();
+        $this->putJson('/wms/settings/journal', ['journal_enabled' => true])->assertForbidden();
+
+        $manager = User::factory()->create(['role' => 'manager']);
+        $this->actingAs($manager);
+        $this->getJson('/wms/journal')->assertNotFound();
+        $this->putJson('/wms/settings/journal', ['journal_enabled' => true])->assertOk();
+        $this->getJson('/wms/workspace')->assertJsonPath('journal_enabled', true)->assertJsonPath('test_mode', true);
+
+        for ($i = 1; $i <= 35; $i++) {
+            app(Journal::class)->record(['description' => "Действие {$i}", 'details' => ['Payload' => str_repeat('а', 400)]]);
+        }
+        $cursor = $this->getJson('/wms/journal')->assertOk()->assertJsonCount(30, 'entries')
+            ->assertJsonPath('entries.0.description', 'Действие 35')
+            ->assertJsonPath('entries.29.description', 'Действие 6')->json('next');
+        app(Journal::class)->record(['description' => 'Новое действие']);
+        $this->getJson('/wms/journal?cursor='.$cursor)->assertOk()->assertJsonCount(6, 'entries')
+            ->assertJsonPath('entries.0.description', 'Действие 5')
+            ->assertJsonPath('entries.5.actor', $manager->name)->assertJsonPath('next', null);
+        $this->putJson('/wms/settings/journal', ['journal_enabled' => false])->assertOk();
+        $this->getJson('/wms/journal')->assertNotFound();
     }
 }

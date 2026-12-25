@@ -6,6 +6,7 @@ import AssignmentOutlined from '@mui/icons-material/AssignmentOutlined';
 import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline';
 import ErrorOutline from '@mui/icons-material/ErrorOutline';
 import GridViewRounded from '@mui/icons-material/GridViewRounded';
+import HistoryOutlined from '@mui/icons-material/HistoryOutlined';
 import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined';
 import LocalShippingOutlined from '@mui/icons-material/LocalShippingOutlined';
 import LogoutOutlined from '@mui/icons-material/LogoutOutlined';
@@ -19,6 +20,7 @@ import '@fontsource/manrope/cyrillic-700.css';
 import '@fontsource/manrope/latin-400.css';
 import '@fontsource/manrope/latin-700.css';
 import { Orders, Lists, Settings, Exchange, Issues, WorkspaceDialog, sheetPrint, date } from './screens';
+import { Journal } from './journal';
 import './warehouse.css';
 
 const theme = createTheme({
@@ -36,6 +38,7 @@ const sections = [
     ['overview', 'Сводка', GridViewRounded], ['orders', 'Заказы', Inventory2Outlined],
     ['lists', 'Сборочные листы', AssignmentOutlined], ['issues', 'Исключения', ErrorOutline],
     ['settings', 'Настройки', SettingsOutlined],
+    ['journal', 'Журнал', HistoryOutlined],
 ];
 const sectionFromHash = () => sections.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
 
@@ -60,7 +63,7 @@ function Brand() {
 }
 
 function App() {
-    const [page, setPage] = useState(sectionFromHash);
+    const [hashPage, setPage] = useState(sectionFromHash);
     const [workspace, setWorkspace] = useState(null);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
@@ -129,6 +132,8 @@ function App() {
         {notification}
     </>;
 
+    const page = hashPage === 'journal' && !workspace.journal_enabled ? 'settings' : hashPage;
+    const visibleSections = workspace.journal_enabled ? sections : sections.filter(([id]) => id !== 'journal');
     const orders = workspace.orders;
     const completed = orders.filter(order => ['done', 'simulated'].includes(order.status));
     const selectedSheet = workspace.lists.find(list => list.id === modal?.listId);
@@ -145,7 +150,7 @@ function App() {
             <aside className={mobile ? 'sidebar open' : 'sidebar'}>
                 <Brand />
                 <nav aria-label="Разделы WMS">
-                    {sections.map(([id, label, Icon]) => <Button key={id} href={'#' + id}
+                    {visibleSections.map(([id, label, Icon]) => <Button key={id} href={'#' + id}
                         className={page === id ? 'nav-item active' : 'nav-item'} aria-current={page === id ? 'page' : undefined}
                         startIcon={<Icon />} onClick={() => setMobile(false)}>{label}</Button>)}
                 </nav>
@@ -203,6 +208,7 @@ function App() {
                     {page === 'lists' && <Lists context={context} />}
                     {page === 'issues' && <Issues rows={orders} context={context} />}
                     {page === 'settings' && <Settings context={context} />}
+                    {page === 'journal' && <Journal api={api} />}
                 </main>
             </div>
         </div>

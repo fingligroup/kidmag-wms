@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Journal;
 use App\Services\Marketplace;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,8 @@ use Throwable;
 
 class TerminalController extends Controller
 {
+    public function __construct(private Journal $journal) {}
+
     public function login(Request $request): array
     {
         $fields = $request->validate(['email' => 'required|email', 'password' => 'required|string|max:72']);
@@ -21,7 +24,7 @@ class TerminalController extends Controller
         $token = Str::random(64);
         DB::table('terminal_tokens')->where('expires_at', '<=', now())->delete();
 
-        return DB::transaction(function () use ($workers, $worker, $token, $invalidCredentials) {
+        $session = DB::transaction(function () use ($workers, $worker, $token, $invalidCredentials) {
             $current = $workers->where('id', $worker->id)->lockForUpdate()->first();
             abort_unless($current && $current->password === $worker->password, 401, $invalidCredentials);
             DB::table('terminal_tokens')->insert([
@@ -32,11 +35,16 @@ class TerminalController extends Controller
 
             return ['token' => $token, 'worker' => $current->name, 'worker_id' => $current->id];
         }, 3);
+        $this->journal->record([
+            'description' => 'Вход на ТСД', 'actor_id' => $session['worker_id'],
+            'actor' => $session['worker'], 'actor_role' => 'worker', 'outcome' => 'done',
+        ]);
+        return $session;
     }
 
     public function sheet(Request $request, int $number, Marketplace $marketplace): array
     {
-        $this->workerId($request);
+        $worker = $this->workerId($request);
         $list = DB::table('picking_lists')->find($number);
         abort_unless($list, 404, 'Сборочный лист не найден.');
         abort_if($list->deleted_at, 410, 'Сборочный лист удалён менеджером.');
@@ -52,6 +60,10 @@ class TerminalController extends Controller
                 $row->code = "L{$row->list_id}-{$row->id}";
                 return $row;
             });
+        $this->journal->record([
+            'description' => "ТСД загрузил сборочный лист №{$number}", 'actor_id' => $worker,
+            'details' => ['Строк' => $rows->count()], 'outcome' => 'done',
+        ]);
         return ['number' => $number, 'test_mode' => $marketplace->testMode(), 'rows' => $rows];
     }
 
@@ -97,7 +109,7 @@ class TerminalController extends Controller
                 'complete' => 'Отправление собрано',
             };
             if ($body['event'] === 'complete') {
-                $result = $this->complete($body, $row, $marketplace);
+                $result = $this->complete($body, $row, $marketplace, $worker);
                 $description = match ($result['status']) {
                     'simulated' => 'Тестовый режим: запрос сборки записан в журнал',
                     'canceled' => 'Отправление отменено Ozon',
@@ -123,7 +135,7 @@ class TerminalController extends Controller
         });
     }
 
-    private function complete(array $body, object $row, Marketplace $marketplace): array
+    private function complete(array $body, object $row, Marketplace $marketplace, int $worker): array
     {
         $products = json_decode($row->products, true, flags: JSON_THROW_ON_ERROR);
         $scans = $body['scans'];
@@ -149,14 +161,14 @@ class TerminalController extends Controller
         $account = DB::table('marketplace_accounts')->find($row->account_id);
         try {
             if ($account->client_id !== 'demo') {
-                $remote = $marketplace->shipment($account, $row->posting);
+                $remote = $marketplace->shipment($account, $row->posting, $worker, $body['id']);
                 $remoteStatus = $remote['result']['status'] ?? $remote['status'] ?? null;
                 if ($remoteStatus === 'cancelled') {
                     return ['status' => 'canceled'];
                 }
                 abort_unless($remoteStatus === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
             }
-            $response = $marketplace->ship($account, $row->posting, $products, $body['id']);
+            $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;
         } catch (Throwable $error) {

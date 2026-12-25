@@ -9,6 +9,8 @@ use XMLReader;
 
 final class Catalog
 {
+    public function __construct(private Journal $journal) {}
+
     public function sync(): int
     {
         $lock = fopen(storage_path('app/catalog.lock'), 'c');
@@ -47,6 +49,15 @@ final class Catalog
         }
         $stream = fopen($file, 'wb');
         $curl = curl_init($url);
+        $manager = request()->user();
+        $entry = [
+            'timestamp' => now()->toIso8601String(),
+            'description' => 'Запрошен XML каталога 1С',
+            'actor_id' => $manager?->id,
+            'actor' => $manager?->name ?? 'Планировщик',
+            'account' => 'Каталог 1С',
+            'request' => ['method' => 'GET', 'url' => 'https://'.$host.(parse_url($url, PHP_URL_PATH) ?? '')],
+        ];
         try {
             curl_setopt_array($curl, [
                 CURLOPT_FILE => $stream,
@@ -57,9 +68,11 @@ final class Catalog
                 CURLOPT_SSL_OPTIONS => PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA') ? CURLSSLOPT_NATIVE_CA : 0,
             ]);
             if (!curl_exec($curl)) {
+                $this->journal->record($entry + ['outcome' => 'unconfirmed']);
                 throw new RuntimeException('Ошибка загрузки XML 1С — '.curl_error($curl));
             }
             $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+            $this->journal->record($entry + ['outcome' => $status === 200 ? 'sent' : 'failed', 'http_status' => $status]);
             if ($status !== 200) {
                 throw new RuntimeException("Сервер каталога вернул HTTP {$status}.");
             }

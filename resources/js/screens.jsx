@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import Add from '@mui/icons-material/Add';
 import PrintOutlined from '@mui/icons-material/PrintOutlined';
+import HistoryOutlined from '@mui/icons-material/HistoryOutlined';
 import ScienceOutlined from '@mui/icons-material/ScienceOutlined';
 import Search from '@mui/icons-material/Search';
 import JsBarcode from 'jsbarcode';
@@ -296,6 +297,23 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                     onChange={event => {
                         if (!event.target.checked) { setModal({ disableTest: true }); return; }
                         run(async () => { await api('settings', 'PUT', { test_mode: true }); await refresh(); flash('Тестовый режим включён.'); });
+                    }} />} />
+        </Paper>
+        <Paper className="panel setting">
+            <div className="setting-icon blue"><HistoryOutlined /></div>
+            <div className="setting-text">
+                <Typography variant="h6" component="h2">Журнал</Typography>
+                <Typography color="text.secondary">Показывать раздел с действиями на складе и запросами к внешним системам.</Typography>
+            </div>
+            <FormControlLabel label={workspace.journal_enabled ? 'Включён' : 'Выключен'} labelPlacement="start"
+                control={<Switch checked={workspace.journal_enabled} disabled={busy} slotProps={{ input: { 'aria-label': 'Журнал' } }}
+                    onChange={event => {
+                        const enabled = event.target.checked;
+                        run(async () => {
+                            await api('settings/journal', 'PUT', { journal_enabled: enabled });
+                            await refresh();
+                            flash(enabled ? 'Журнал включён.' : 'Журнал выключен.');
+                        });
                     }} />} />
         </Paper>
         <Paper className="panel" sx={{ p: 2.5 }}>
