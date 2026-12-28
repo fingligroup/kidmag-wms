@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
 import Close from '@mui/icons-material/Close';
 import Add from '@mui/icons-material/Add';
 import PrintOutlined from '@mui/icons-material/PrintOutlined';
 import HistoryOutlined from '@mui/icons-material/HistoryOutlined';
 import ScienceOutlined from '@mui/icons-material/ScienceOutlined';
 import Search from '@mui/icons-material/Search';
+import NetworkCheckOutlined from '@mui/icons-material/NetworkCheckOutlined';
 import JsBarcode from 'jsbarcode';
 
 const states = {
@@ -394,6 +395,29 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                     <TableCell>{account.name}</TableCell><TableCell>{account.inn}</TableCell>
                     <TableCell>Задан</TableCell><TableCell>
                         <Button onClick={() => setModal({ markingAccount: account })}>Редактировать</Button>
+                        <Tooltip title="Проверить соединение">
+                            <span>
+                                <IconButton aria-label={`Проверить соединение с «Честным ЗНАКом» для ${account.name}`}
+                                    disabled={busy} onClick={() => run(async () => {
+                                        try {
+                                            const result = await api(`marking-accounts/${account.id}/check-connection`, 'POST');
+                                            if (result.connected) {
+                                                flash(`«${account.name}»: соединение с «Честным ЗНАКом» установлено.`);
+                                            } else {
+                                                setModal({ markingConnectionError: { account, log: result.log } });
+                                            }
+                                        } catch (error) {
+                                            const status = error.status ? ` (HTTP ${error.status})` : '';
+                                            setModal({ markingConnectionError: { account, log: [
+                                                'Запрос проверки к WMS завершился ошибкой' + status + '.',
+                                                error.message,
+                                            ] } });
+                                        }
+                                    })}>
+                                    <NetworkCheckOutlined fontSize="small" />
+                                </IconButton>
+                            </span>
+                        </Tooltip>
                     </TableCell>
                 </TableRow>)}
             </Grid>
@@ -431,6 +455,7 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
     const editStatus = (listId, row) => setModal({ statusEdit: { listId, row, target: 'assigned', back: modal } });
     const draft = modal?.draft;
     const markingAccount = modal?.markingAccount;
+    const markingConnectionError = modal?.markingConnectionError;
     const worker = modal?.worker;
     const removeWorker = modal?.removeWorker;
     return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order ? 'md' : 'sm'}>
@@ -482,6 +507,16 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                     }
                 })}>Удалить лист</Button>
             </DialogActions>
+        </>}
+        {markingConnectionError && <>
+            <DismissibleDialogTitle onClose={dismiss}>Не удалось проверить соединение</DismissibleDialogTitle>
+            <DialogContent dividers>
+                <Typography>{markingConnectionError.account.name} · ИНН {markingConnectionError.account.inn}</Typography>
+                <Box component="pre" sx={{ mb: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {markingConnectionError.log.join('\n')}
+                </Box>
+            </DialogContent>
+            <DialogActions><Button onClick={dismiss}>Закрыть</Button></DialogActions>
         </>}
         {markingAccount && <Box component="form" onSubmit={event => save(event, fields => markingAccount.id
             ? api('marking-accounts/' + markingAccount.id, 'PUT', fields) : api('marking-accounts', 'POST', fields))}>

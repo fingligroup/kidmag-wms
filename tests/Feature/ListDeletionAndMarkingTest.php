@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -65,6 +66,36 @@ class ListDeletionAndMarkingTest extends TestCase
         $this->assertSame('new-secret', Crypt::decryptString($firstAccount->value('api_key')));
         $this->getJson('/wms/workspace')->assertJsonCount(2, 'marking_accounts')
             ->assertJsonMissingPath('marking_accounts.0.api_key')->assertDontSee('new-secret')->assertDontSee('second-secret');
+    }
+
+    public function test_marking_connection_checks_the_saved_token_for_the_selected_inn(): void
+    {
+        $inn = '012345678901';
+        $token = 'saved-test-token';
+        $id = DB::table('marking_accounts')->insertGetId([
+            'inn' => $inn, 'name' => 'ИП Тест', 'api_key' => Crypt::encryptString($token),
+        ]);
+        $endpoint = config('wms.true_api_url').'/participants?inns='.$inn;
+        Http::preventStrayRequests();
+        Http::fake([$endpoint => Http::sequence()
+            ->push(['inn' => $inn, 'statusInn' => 'REGISTERED'])
+            ->push(['inn' => $inn, 'is_registered' => true])
+            ->push(['error_message' => 'Отклонён токен '.$token], 401)
+            ->pushFailedConnection('cURL error 28: Operation timed out')]);
+
+        $url = "/wms/marking-accounts/{$id}/check-connection";
+        $this->postJson($url)->assertOk()->assertExactJson(['connected' => true]);
+        $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
+            ->assertJsonPath('log.1', 'HTTP 200');
+        $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
+            ->assertJsonPath('log.1', 'HTTP 401')
+            ->assertJsonPath('log.2', 'Отклонён токен [скрыто]')->assertDontSee($token);
+        $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
+            ->assertJsonPath('log.2', 'cURL error 28: Operation timed out');
+
+        Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->url() === $endpoint
+            && $request->hasHeader('Authorization', 'Bearer '.$token));
+        $this->actingAs(User::factory()->create(['role' => 'worker']))->postJson($url)->assertForbidden();
     }
 
     public function test_marking_settings_save_twelve_digit_inn_as_a_string(): void

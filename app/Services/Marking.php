@@ -2,6 +2,9 @@
 
 namespace App\Services;
 
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -13,6 +16,52 @@ final class Marking
     {
         // True API expects the GTIN and serial number without the GS-delimited verification data.
         return explode("\x1d", $mark, 2)[0];
+    }
+
+    public function checkConnection(object $account): array
+    {
+        if (!$account->api_key) {
+            return ['connected' => false, 'log' => ['API-ключ организации не задан.']];
+        }
+
+        try {
+            $token = Crypt::decryptString($account->api_key);
+        } catch (DecryptException) {
+            return ['connected' => false, 'log' => ['Не удалось расшифровать сохранённый API-ключ.']];
+        }
+        if ($token === '' || preg_match('/[\x00-\x20\x7f]/', $token)) {
+            return ['connected' => false, 'log' => ['Сохранённый API-ключ имеет неверный формат.']];
+        }
+
+        $log = ["True API · GET /participants?inns={$account->inn}"];
+        try {
+            $response = $this->trueApi($token)->get('/participants', ['inns' => $account->inn]);
+        } catch (ConnectionException $error) {
+            $log[] = 'Не удалось получить ответ от «Честного ЗНАКа».';
+            $log[] = $this->safeText($error->getMessage(), [$token]) ?? 'Ошибка сетевого подключения.';
+            return ['connected' => false, 'log' => $log];
+        }
+
+        $log[] = 'HTTP '.$response->status();
+        $body = $response->json();
+        $participant = $body[0] ?? $body;
+        $detail = $this->errorDetail($participant, [$token]);
+        if (!$response->successful() || $detail !== null || !empty($participant['error_code'])) {
+            $log[] = $detail ?? match ($response->status()) {
+                401 => 'Токен True API не принят. Получите новый токен аутентификации.',
+                403 => 'Доступ запрещён. Проверьте права токена True API.',
+                default => '«Честный ЗНАК» вернул ошибку.',
+            };
+        } elseif (!is_array($participant) || (string) ($participant['inn'] ?? '') !== $account->inn) {
+            $log[] = 'В ответе True API отсутствует участник с указанным ИНН.';
+        } elseif (empty($participant['statusInn'])) {
+            // The public response shows the INN without confirming access for its owner.
+            $log[] = 'True API вернул только общедоступные сведения. Проверьте токен и ИНН организации.';
+        } else {
+            return ['connected' => true];
+        }
+
+        return ['connected' => false, 'log' => $log];
     }
 
     public function verify(object $account, array $codes, ?string $orderEntity): ?string
@@ -33,13 +82,7 @@ final class Marking
 
         try {
             $token = Crypt::decryptString($organization->api_key);
-            $response = Http::acceptJson()->asJson()->withToken($token)
-                ->withOptions([
-                    'allow_redirects' => false,
-                    'curl' => PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')
-                        ? [CURLOPT_SSL_OPTIONS => CURLSSLOPT_NATIVE_CA] : [],
-                ])->timeout(8)
-                ->post(config('wms.true_api_url').'/cises/info', array_values($codes));
+            $response = $this->trueApi($token)->asJson()->post('/cises/info', array_values($codes));
         } catch (Throwable $error) {
             report($error);
             abort(502, $expected."\n«Честный ЗНАК» недоступен. Повторите синхронизацию.");
@@ -84,6 +127,16 @@ final class Marking
             $owners[$ownerLabel] = true;
         }
         return $prefix.': владелец подтверждён — '.implode(', ', array_keys($owners)).'.';
+    }
+
+    private function trueApi(string $token): PendingRequest
+    {
+        return Http::baseUrl(config('wms.true_api_url'))->acceptJson()->withToken($token)
+            ->withOptions([
+                'allow_redirects' => false,
+                'curl' => PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')
+                    ? [CURLOPT_SSL_OPTIONS => CURLSSLOPT_NATIVE_CA] : [],
+            ])->timeout(8);
     }
 
     private function errorDetail(mixed $entry, array $sensitive): ?string

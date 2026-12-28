@@ -25,6 +25,7 @@ Route::prefix('wms')->middleware(RecordManagerActivity::class)->controller(Wareh
         Route::delete('/accounts/{id}', 'deleteAccount')->whereNumber('id');
         Route::post('/marking-accounts', 'markingAccount');
         Route::put('/marking-accounts/{id}', 'markingAccount')->whereNumber('id');
+        Route::post('/marking-accounts/{id}/check-connection', 'checkMarkingConnection')->whereNumber('id');
         Route::post('/workers', 'worker');
         Route::put('/workers/{id}', 'worker')->whereNumber('id');
         Route::delete('/workers/{id}', 'deleteWorker')->whereNumber('id');
