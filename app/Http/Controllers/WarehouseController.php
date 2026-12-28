@@ -8,6 +8,7 @@ use App\Services\Marking;
 use App\Services\Marketplace;
 use App\Services\OrderSync;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
@@ -237,13 +238,13 @@ class WarehouseController extends Controller
         return ['saved' => true];
     }
 
-    public function checkMarkingConnection(Request $request, Marking $marking, int $id): array
+    public function checkMarkingConnection(Request $request, Marking $marking, int $id): JsonResponse
     {
         $this->manager($request);
         $account = DB::table('marking_accounts')->find($id, ['inn', 'api_key']);
         abort_unless($account, 404, 'Учётная запись маркировки не найдена.');
 
-        return $marking->checkConnection($account);
+        return response()->json($marking->checkConnection($account))->header('Cache-Control', 'no-store');
     }
 
     public function worker(Request $request, ?int $id = null): array

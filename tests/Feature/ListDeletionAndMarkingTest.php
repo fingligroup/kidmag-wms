@@ -85,18 +85,21 @@ class ListDeletionAndMarkingTest extends TestCase
             ->pushFailedConnection('cURL error 28: Operation timed out')]);
 
         $url = "/wms/marking-accounts/{$id}/check-connection";
-        $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', true)->assertDontSee($token);
+        $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', true);
         $this->assertStringContainsString('GET '.$endpoint, $result->json('request'));
-        $this->assertStringContainsString('Authorization: Bearer [скрыто]', $result->json('request'));
+        $this->assertStringContainsString("Authorization: Bearer {$token}\n", $result->json('request'));
+        $this->assertStringContainsString('no-store', $result->headers->get('Cache-Control'));
         $this->assertStringContainsString('HTTP 200', $result->json('response'));
         $this->assertStringContainsString('"statusInn":"REGISTERED"', $result->json('response'));
         $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
             ->assertJsonPath('log.0', 'True API вернул только общедоступные сведения. Проверьте токен и ИНН организации.');
         $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('log.0', 'Отклонён токен [скрыто]')->assertDontSee($token);
+            ->assertJsonPath('log.0', 'Отклонён токен [скрыто]');
+        $this->assertStringContainsString("Authorization: Bearer {$token}\n", $result->json('request'));
         $this->assertStringContainsString('HTTP 401', $result->json('response'));
         $this->assertStringContainsString('"requestId":"test-123"', $result->json('response'));
         $this->assertStringContainsString('[скрыто]', $result->json('response'));
+        $this->assertStringNotContainsString($token, $result->json('response'));
         $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
             ->assertJsonPath('response', "HTTP 502\nContent-Type: text/html\n\n<h1>Bad Gateway</h1>");
         $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
@@ -104,7 +107,7 @@ class ListDeletionAndMarkingTest extends TestCase
 
         Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->url() === $endpoint
             && $request->hasHeader('Authorization', 'Bearer '.$token));
-        $this->actingAs(User::factory()->create(['role' => 'worker']))->postJson($url)->assertForbidden();
+        $this->actingAs(User::factory()->create(['role' => 'worker']))->postJson($url)->assertForbidden()->assertDontSee($token);
     }
 
     public function test_marking_settings_save_twelve_digit_inn_as_a_string(): void

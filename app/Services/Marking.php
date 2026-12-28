@@ -36,7 +36,7 @@ final class Marking
         $url = rtrim(config('wms.true_api_url'), '/').'/participants?'.http_build_query(['inns' => $account->inn]);
         $diagnostics = [
             'connected' => false,
-            'request' => "GET {$url}\nAccept: application/json\nAuthorization: Bearer [скрыто]\n\nТело запроса отсутствует.",
+            'request' => "GET {$url}\nAccept: application/json\nAuthorization: Bearer {$token}\n\nТело запроса отсутствует.",
         ];
         try {
             $response = $this->trueApi($token)->get($url);
