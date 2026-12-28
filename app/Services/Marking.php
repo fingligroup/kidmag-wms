@@ -33,35 +33,51 @@ final class Marking
             return ['connected' => false, 'log' => ['Сохранённый API-ключ имеет неверный формат.']];
         }
 
-        $log = ["True API · GET /participants?inns={$account->inn}"];
+        $url = rtrim(config('wms.true_api_url'), '/').'/participants?'.http_build_query(['inns' => $account->inn]);
+        $diagnostics = [
+            'connected' => false,
+            'request' => "GET {$url}\nAccept: application/json\nAuthorization: Bearer [скрыто]\n\nТело запроса отсутствует.",
+        ];
         try {
-            $response = $this->trueApi($token)->get('/participants', ['inns' => $account->inn]);
+            $response = $this->trueApi($token)->get($url);
         } catch (ConnectionException $error) {
-            $log[] = 'Не удалось получить ответ от «Честного ЗНАКа».';
-            $log[] = $this->safeText($error->getMessage(), [$token]) ?? 'Ошибка сетевого подключения.';
-            return ['connected' => false, 'log' => $log];
+            $diagnostics['log'] = [
+                'Не удалось получить ответ от «Честного ЗНАКа».',
+                $this->safeText($error->getMessage(), [$token]) ?? 'Ошибка сетевого подключения.',
+            ];
+            return $diagnostics;
         }
 
-        $log[] = 'HTTP '.$response->status();
+        $contentType = $response->header('Content-Type');
+        $rawBody = $response->body();
+        $responseText = 'HTTP '.$response->status().($contentType === '' ? '' : "\nContent-Type: ".$contentType);
+        $responseText .= "\n\n".($rawBody === '' ? 'Тело ответа отсутствует.' : $rawBody);
+        $escapedToken = substr(json_encode($token, JSON_INVALID_UTF8_SUBSTITUTE), 1, -1);
+        $diagnostics['response'] = mb_scrub(strtr($responseText, [
+            $token => '[скрыто]',
+            $escapedToken => '[скрыто]',
+            rawurlencode($token) => '[скрыто]',
+        ]), 'UTF-8');
+
         $body = $response->json();
-        $participant = $body[0] ?? $body;
+        $participant = is_array($body) ? ($body[0] ?? $body) : null;
         $detail = $this->errorDetail($participant, [$token]);
         if (!$response->successful() || $detail !== null || !empty($participant['error_code'])) {
-            $log[] = $detail ?? match ($response->status()) {
+            $diagnostics['log'] = [$detail ?? match ($response->status()) {
                 401 => 'Токен True API не принят. Получите новый токен аутентификации.',
                 403 => 'Доступ запрещён. Проверьте права токена True API.',
                 default => '«Честный ЗНАК» вернул ошибку.',
-            };
-        } elseif (!is_array($participant) || (string) ($participant['inn'] ?? '') !== $account->inn) {
-            $log[] = 'В ответе True API отсутствует участник с указанным ИНН.';
+            }];
+        } elseif (!is_array($participant) || ($participant['inn'] ?? null) !== $account->inn) {
+            $diagnostics['log'] = ['В ответе True API отсутствует участник с указанным ИНН.'];
         } elseif (empty($participant['statusInn'])) {
             // The public response shows the INN without confirming access for its owner.
-            $log[] = 'True API вернул только общедоступные сведения. Проверьте токен и ИНН организации.';
+            $diagnostics['log'] = ['True API вернул только общедоступные сведения. Проверьте токен и ИНН организации.'];
         } else {
-            return ['connected' => true];
+            $diagnostics['connected'] = true;
         }
 
-        return ['connected' => false, 'log' => $log];
+        return $diagnostics;
     }
 
     public function verify(object $account, array $codes, ?string $orderEntity): ?string

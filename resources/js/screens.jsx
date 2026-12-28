@@ -401,14 +401,10 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                                     disabled={busy} onClick={() => run(async () => {
                                         try {
                                             const result = await api(`marking-accounts/${account.id}/check-connection`, 'POST');
-                                            if (result.connected) {
-                                                flash(`«${account.name}»: соединение с «Честным ЗНАКом» установлено.`);
-                                            } else {
-                                                setModal({ markingConnectionError: { account, log: result.log } });
-                                            }
+                                            setModal({ markingConnection: { account, ...result } });
                                         } catch (error) {
                                             const status = error.status ? ` (HTTP ${error.status})` : '';
-                                            setModal({ markingConnectionError: { account, log: [
+                                            setModal({ markingConnection: { account, connected: false, log: [
                                                 'Запрос проверки к WMS завершился ошибкой' + status + '.',
                                                 error.message,
                                             ] } });
@@ -455,10 +451,10 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
     const editStatus = (listId, row) => setModal({ statusEdit: { listId, row, target: 'assigned', back: modal } });
     const draft = modal?.draft;
     const markingAccount = modal?.markingAccount;
-    const markingConnectionError = modal?.markingConnectionError;
+    const markingConnection = modal?.markingConnection;
     const worker = modal?.worker;
     const removeWorker = modal?.removeWorker;
-    return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order ? 'md' : 'sm'}>
+    return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order || markingConnection ? 'md' : 'sm'}>
         {statusEdit && <Box component="form" key={statusEdit.row.id} onSubmit={event => {
             event.preventDefault();
             const fields = Object.fromEntries(new FormData(event.currentTarget));
@@ -508,13 +504,24 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 })}>Удалить лист</Button>
             </DialogActions>
         </>}
-        {markingConnectionError && <>
-            <DismissibleDialogTitle onClose={dismiss}>Не удалось проверить соединение</DismissibleDialogTitle>
+        {markingConnection && <>
+            <DismissibleDialogTitle onClose={dismiss}>
+                {markingConnection.connected ? 'Соединение с «Честным ЗНАКом» установлено' : 'Не удалось проверить соединение'}
+            </DismissibleDialogTitle>
             <DialogContent dividers>
-                <Typography>{markingConnectionError.account.name} · ИНН {markingConnectionError.account.inn}</Typography>
-                <Box component="pre" sx={{ mb: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                    {markingConnectionError.log.join('\n')}
-                </Box>
+                <Typography>{markingConnection.account.name} · ИНН {markingConnection.account.inn}</Typography>
+                {markingConnection.log?.length > 0 && <Alert severity="error" sx={{ mt: 2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {markingConnection.log.join('\n')}
+                </Alert>}
+                {[
+                    ['Запрос к «Честному ЗНАКу»', markingConnection.request],
+                    ['Ответ «Честного ЗНАКа»', markingConnection.response],
+                ].filter(([, value]) => value).map(([label, value]) => <Box key={label} sx={{ mt: 2 }}>
+                    <Typography component="h3" variant="subtitle2">{label}</Typography>
+                    <Box component="pre" sx={{ m: 0, p: 1.5, bgcolor: 'action.hover', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                        {value}
+                    </Box>
+                </Box>)}
             </DialogContent>
             <DialogActions><Button onClick={dismiss}>Закрыть</Button></DialogActions>
         </>}

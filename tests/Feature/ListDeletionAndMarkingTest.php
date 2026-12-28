@@ -80,18 +80,27 @@ class ListDeletionAndMarkingTest extends TestCase
         Http::fake([$endpoint => Http::sequence()
             ->push(['inn' => $inn, 'statusInn' => 'REGISTERED'])
             ->push(['inn' => $inn, 'is_registered' => true])
-            ->push(['error_message' => 'Отклонён токен '.$token], 401)
+            ->push(['error_message' => 'Отклонён токен '.$token, 'requestId' => 'test-123'], 401)
+            ->push('<h1>Bad Gateway</h1>', 502, ['Content-Type' => 'text/html'])
             ->pushFailedConnection('cURL error 28: Operation timed out')]);
 
         $url = "/wms/marking-accounts/{$id}/check-connection";
-        $this->postJson($url)->assertOk()->assertExactJson(['connected' => true]);
+        $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', true)->assertDontSee($token);
+        $this->assertStringContainsString('GET '.$endpoint, $result->json('request'));
+        $this->assertStringContainsString('Authorization: Bearer [скрыто]', $result->json('request'));
+        $this->assertStringContainsString('HTTP 200', $result->json('response'));
+        $this->assertStringContainsString('"statusInn":"REGISTERED"', $result->json('response'));
         $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('log.1', 'HTTP 200');
+            ->assertJsonPath('log.0', 'True API вернул только общедоступные сведения. Проверьте токен и ИНН организации.');
+        $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
+            ->assertJsonPath('log.0', 'Отклонён токен [скрыто]')->assertDontSee($token);
+        $this->assertStringContainsString('HTTP 401', $result->json('response'));
+        $this->assertStringContainsString('"requestId":"test-123"', $result->json('response'));
+        $this->assertStringContainsString('[скрыто]', $result->json('response'));
         $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('log.1', 'HTTP 401')
-            ->assertJsonPath('log.2', 'Отклонён токен [скрыто]')->assertDontSee($token);
+            ->assertJsonPath('response', "HTTP 502\nContent-Type: text/html\n\n<h1>Bad Gateway</h1>");
         $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('log.2', 'cURL error 28: Operation timed out');
+            ->assertJsonMissingPath('response')->assertJsonPath('log.1', 'cURL error 28: Operation timed out');
 
         Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->url() === $endpoint
             && $request->hasHeader('Authorization', 'Bearer '.$token));
