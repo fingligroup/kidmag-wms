@@ -22,9 +22,10 @@ Artisan::command('orders:sync', function (OrderSync $orders, Journal $journal) {
         'description' => 'Автоматическое обновление заказов Ozon',
         'actor' => 'Планировщик',
         'details' => ['Обработано отправлений' => $result['updated'], 'Ошибок' => count($result['errors'])],
-        'outcome' => $result['errors'] ? 'partial' : 'done',
+        'outcome' => $result['errors'] ? 'partial' : ($result['simulated'] ? 'simulated' : 'done'),
     ]);
-    $this->info("Обработано отправлений — {$result['updated']}");
+    $this->info($result['simulated'] ? 'Тестовый режим. Запросы к Ozon записаны в журнал.'
+        : "Обработано отправлений — {$result['updated']}");
     foreach ($result['errors'] as $error) {
         $this->warn($error);
     }

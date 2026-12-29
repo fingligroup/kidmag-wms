@@ -164,14 +164,6 @@ class TerminalController extends Controller
             }
         }
         try {
-            if (!$demo) {
-                $remote = $marketplace->shipment($account, $row->posting, $worker, $body['id']);
-                $remoteStatus = $remote['result']['status'] ?? $remote['status'] ?? null;
-                if ($remoteStatus === 'cancelled') {
-                    return ['status' => 'canceled'];
-                }
-                abort_unless($remoteStatus === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
-            }
             $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker, $marks);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;
@@ -181,7 +173,11 @@ class TerminalController extends Controller
         }
 
         return [
-            'status' => $response['outcome'] === 'simulated' ? 'simulated' : 'done',
+            'status' => match ($response['outcome']) {
+                'simulated' => 'simulated',
+                'canceled' => 'canceled',
+                default => 'done',
+            },
             'outcome' => $response['outcome'],
             'marks_sent' => $marks !== [] && $response['outcome'] === 'sent',
         ];
@@ -238,26 +234,23 @@ class TerminalController extends Controller
             409, 'Этикетка доступна для завершённого отправления FBS.');
         $account = DB::table('marketplace_accounts')->find($row->account_id);
         try {
-            if ($account->client_id !== 'demo') {
-                $data = $marketplace->shipment($account, $row->posting, $worker);
-                $status = $data['result']['status'] ?? $data['status'] ?? null;
-                if ($status === 'cancelled') {
-                    DB::table('shipments')->where('id', $row->id)->update(['status' => 'canceled', 'updated_at' => now()]);
-                    abort(409, 'Отправление отменено Ozon. Печать заблокирована.');
-                }
-                abort_unless(is_string($status) && $status !== '', 502, 'Ozon не подтвердил статус отправления.');
-                if ($row->status === 'done') {
-                    $substatus = $data['result']['substatus'] ?? $data['substatus'] ?? null;
-                    abort_if($substatus === 'ship_failed', 409, 'Ozon отклонил сборку отправления. Печать заблокирована.');
-                    if ($status === 'awaiting_packaging') {
-                        return ['state' => 'pending'];
-                    }
-                }
-            }
-            $row = $this->currentRow($body);
             if ($row->status === 'simulated' || $account->client_id === 'demo') {
                 return ['state' => 'test', 'posting' => $row->posting];
             }
+            $data = $marketplace->shipment($account, $row->posting, $worker);
+            abort_if($data === null, 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
+            $status = $data['result']['status'] ?? $data['status'] ?? null;
+            if ($status === 'cancelled') {
+                DB::table('shipments')->where('id', $row->id)->update(['status' => 'canceled', 'updated_at' => now()]);
+                abort(409, 'Отправление отменено Ozon. Печать заблокирована.');
+            }
+            abort_unless(is_string($status) && $status !== '', 502, 'Ozon не подтвердил статус отправления.');
+            $substatus = $data['result']['substatus'] ?? $data['substatus'] ?? null;
+            abort_if($substatus === 'ship_failed', 409, 'Ozon отклонил сборку отправления. Печать заблокирована.');
+            if ($status === 'awaiting_packaging') {
+                return ['state' => 'pending'];
+            }
+            $row = $this->currentRow($body);
             abort_unless($row->status === 'done', 409, 'Печать больше недоступна.');
             $task = $row->label_task_id ?? DB::transaction(function () use ($body, $marketplace, $worker, $account) {
                 $locked = $this->currentRow($body, lock: true);

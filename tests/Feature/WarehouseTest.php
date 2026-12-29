@@ -23,6 +23,7 @@ class WarehouseTest extends TestCase
 
     public function test_account_edit_sync_and_delete(): void
     {
+        $this->putJson('/wms/settings', ['test_mode' => false])->assertOk();
         $fields = ['client_id' => '700', 'name' => 'Кабинет'];
         $this->postJson('/wms/accounts', $fields + ['api_key' => 'test-key'])->assertOk();
         $account = DB::table('marketplace_accounts')->where('client_id', '700');

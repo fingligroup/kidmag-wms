@@ -142,7 +142,9 @@ function App() {
     const sync = () => run(async () => {
         const result = await api('sync', 'POST');
         await refresh();
-        setNotice({ error: result.errors.length > 0, text: ['Обработано отправлений: ' + result.updated, ...result.errors].join(' · ') });
+        const summary = result.simulated ? 'Тестовый режим. Запросы к Ozon записаны в журнал.'
+            : 'Обработано отправлений: ' + result.updated;
+        setNotice({ error: result.errors.length > 0, text: [summary, ...result.errors].join(' · ') });
     });
 
     return <>

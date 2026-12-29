@@ -301,7 +301,7 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
             <div className="setting-icon purple"><ScienceOutlined /></div>
             <div className="setting-text">
                 <Typography variant="h6" component="h2">Тестовый режим</Typography>
-                <Typography color="text.secondary">WMS читает данные из API. Запросы на изменение записываются в журнал на сервере.</Typography>
+                <Typography color="text.secondary">Запросы к API маркетплейсов записываются только в журнал. Для тестовой сборки доступна этикетка TEST.</Typography>
                 <code>storage/logs/marketplace-test.log</code>
             </div>
             <FormControlLabel label={workspace.test_mode ? 'Включён' : 'Выключен'} labelPlacement="start"

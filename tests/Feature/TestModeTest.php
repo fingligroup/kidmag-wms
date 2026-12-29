@@ -17,27 +17,31 @@ class TestModeTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_test_mode_dispatches_a_read_post_but_logs_the_write_with_its_request(): void
+    public function test_test_mode_logs_reads_and_writes_without_contacting_ozon(): void
     {
         Http::preventStrayRequests();
         Http::fake([
-            'https://api-seller.ozon.ru/v4/posting/fbs/list' => Http::response(['postings' => []]),
+            'https://api-seller.ozon.ru/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']]),
             'https://api-seller.ozon.ru/v4/posting/fbs/ship' => Http::response(['result' => []]),
         ]);
         $account = (object) ['name' => 'Тестовый кабинет', 'client_id' => '123', 'api_key' => Crypt::encryptString('hidden-key')];
         $products = [['id' => 576454, 'quantity' => 2, 'marked' => false]];
         $marketplace = app(Marketplace::class);
         $this->assertTrue($marketplace->testMode());
-        $marketplace->shipments($account);
+        $this->assertNull($marketplace->shipments($account));
+        $this->assertSame([], $marketplace->productCards($account, ['ARTICLE']));
         $result = $marketplace->ship($account, '1701', $products, 'operation-1');
 
         $this->assertSame('simulated', $result['outcome']);
-        Http::assertSentCount(1);
-        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/fbs/list'));
+        Http::assertNothingSent();
         $path = storage_path('logs/marketplace-test.log');
         $raw = File::get($path);
         $this->assertStringNotContainsString('hidden-key', $raw);
-        $record = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        $records = array_map(fn ($line) => json_decode($line, true, flags: JSON_THROW_ON_ERROR), file($path, FILE_IGNORE_NEW_LINES));
+        $this->assertCount(3, $records);
+        $this->assertSame('https://api-seller.ozon.ru/v4/posting/fbs/list', $records[0]['request']['url']);
+        $this->assertSame('https://api-seller.ozon.ru/v3/product/info/list', $records[1]['request']['url']);
+        $record = $records[2];
         $this->assertSame('Подтвердить сборку отправления Ozon №1701', $record['description']);
         $this->assertSame('POST', $record['request']['method']);
         $this->assertSame('https://api-seller.ozon.ru/v4/posting/fbs/ship', $record['request']['url']);

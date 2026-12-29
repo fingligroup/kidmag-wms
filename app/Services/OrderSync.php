@@ -52,6 +52,7 @@ final class OrderSync
     {
         $updated = 0;
         $errors = [];
+        $simulated = false;
         foreach ($accounts as $account) {
             $cabinet = DB::table('marketplace_accounts')->where('id', $account->id);
             try {
@@ -59,6 +60,10 @@ final class OrderSync
                 $seen = [];
                 do {
                     $response = $this->marketplace->shipments($account, $cursor);
+                    if ($response === null) {
+                        $simulated = true;
+                        continue 2;
+                    }
                     $page = $response['result'] ?? $response;
                     foreach ($page['postings'] ?? [] as $posting) {
                         $this->import($account, $posting);
@@ -93,7 +98,7 @@ final class OrderSync
             }
         }
 
-        return ['updated' => $updated, 'errors' => $errors];
+        return ['updated' => $updated, 'errors' => $errors, 'simulated' => $simulated];
     }
 
     private function refreshProductCards(object $account): void

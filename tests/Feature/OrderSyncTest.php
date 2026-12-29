@@ -16,6 +16,7 @@ class OrderSyncTest extends TestCase
     public function test_schedule_imports_orders_at_the_configured_interval_and_sees_cancellations(): void
     {
         $this->actingAs(User::factory()->create(['role' => 'manager']));
+        $this->putJson('/wms/settings', ['test_mode' => false])->assertOk();
         $this->travelTo(now()->startOfMinute());
         $accountId = DB::table('marketplace_accounts')->insertGetId([
             'name' => 'Ozon', 'client_id' => '123', 'api_key' => Crypt::encryptString('test-key'),
@@ -53,6 +54,7 @@ class OrderSyncTest extends TestCase
     public function test_manual_sync_shares_the_lock_and_resets_the_schedule(): void
     {
         $this->actingAs(User::factory()->create(['role' => 'manager']));
+        $this->putJson('/wms/settings', ['test_mode' => false])->assertOk();
         $this->travelTo(now()->startOfMinute());
         DB::table('marketplace_accounts')->insert([
             'name' => 'Ozon', 'client_id' => '123', 'api_key' => Crypt::encryptString('test-key'),
@@ -73,6 +75,22 @@ class OrderSyncTest extends TestCase
         $this->postJson('/wms/sync')->assertOk()->assertJson(['updated' => 0, 'errors' => []]);
         $this->artisan('orders:sync')->assertSuccessful();
         Http::assertSentCount(1);
+    }
+
+    public function test_manual_and_scheduled_sync_only_log_requests_in_test_mode(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => 'manager']));
+        $id = DB::table('marketplace_accounts')->insertGetId([
+            'name' => 'Ozon', 'client_id' => '123', 'api_key' => Crypt::encryptString('test-key'),
+        ]);
+        Http::fake();
+
+        $this->artisan('orders:sync')->assertSuccessful();
+        $this->postJson('/wms/sync')->assertOk()->assertJson(['updated' => 0, 'errors' => [], 'simulated' => true]);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('shipments', 0);
+        $this->assertDatabaseHas('marketplace_accounts', ['id' => $id, 'synced_at' => null, 'sync_error' => null]);
+        $this->assertCount(2, file(storage_path('logs/marketplace-test.log'), FILE_IGNORE_NEW_LINES));
     }
 
     public function test_interval_requires_a_positive_integer_and_manager_access(): void

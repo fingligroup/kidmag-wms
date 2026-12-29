@@ -20,11 +20,6 @@ enum OzonOperation: string
     case ExemplarStatus = '/v5/fbs/posting/product/exemplar/status';
     case CreateLabel = '/v3/posting/fbs/package-label/create';
     case GetLabel = '/v2/posting/fbs/package-label/get';
-
-    public function changesData(): bool
-    {
-        return in_array($this, [self::Ship, self::GetExemplars, self::SetExemplars, self::CreateLabel], true);
-    }
 }
 
 final class Marketplace
@@ -45,7 +40,7 @@ final class Marketplace
         });
     }
 
-    public function shipments(object $account, string $cursor = ''): array
+    public function shipments(object $account, string $cursor = ''): ?array
     {
         return $this->dispatch($account, OzonOperation::ListShipments, [
             'filter' => [
@@ -55,19 +50,23 @@ final class Marketplace
             'limit' => 100,
             'sort_dir' => 'DESC',
             'cursor' => $cursor,
-        ], 'Прочитать список отправлений Ozon')['data'];
+        ], 'Прочитать список отправлений Ozon')['data'] ?? null;
     }
 
-    public function shipment(object $account, string $posting, ?int $actorId = null, ?string $operationId = null): array
+    public function shipment(object $account, string $posting, ?int $actorId = null): ?array
     {
         return $this->dispatch($account, OzonOperation::GetShipment, ['posting_number' => $posting],
-            'Прочитать статус отправления Ozon', $operationId, actorId: $actorId)['data'];
+            'Прочитать статус отправления Ozon', actorId: $actorId)['data'] ?? null;
     }
 
     public function productCards(object $account, array $articles): array
     {
-        $response = $this->dispatch($account, OzonOperation::ProductInfo, ['offer_id' => $articles],
-            'Прочитать карточки товаров Ozon')['data'];
+        $result = $this->dispatch($account, OzonOperation::ProductInfo, ['offer_id' => $articles],
+            'Прочитать карточки товаров Ozon');
+        if ($result['outcome'] === 'simulated') {
+            return [];
+        }
+        $response = $result['data'];
         if (!is_array($response['items'] ?? null)) {
             throw new RuntimeException('Ozon вернул некорректный список карточек товаров.');
         }
@@ -77,6 +76,7 @@ final class Marketplace
 
     public function ship(object $account, string $posting, array $products, string $operationId, ?int $actorId = null, array $marks = []): array
     {
+        $actorId ??= request()->user()?->id;
         $payload = [
             'posting_number' => $posting,
             'packages' => [['products' => array_map(fn (array $product) => [
@@ -85,15 +85,11 @@ final class Marketplace
             ], $products)]],
         ];
         $description = "Подтвердить сборку отправления Ozon №{$posting}";
-        $liveAllowed = $account->client_id === 'demo' || collect($products)
-            ->every(fn (array $product) => $product['marked'] === false);
-        if ($marks === [] || $account->client_id === 'demo') {
-            return $this->dispatch($account, OzonOperation::Ship, $payload, $description, $operationId,
-                $liveAllowed, $actorId, $marks);
-        }
-
-        return $this->withModeLock(LOCK_SH, function () use ($account, $posting, $operationId, $actorId, $marks, $payload, $description) {
-            if ($this->testMode()) {
+        return $this->withModeLock(LOCK_SH, function () use ($account, $posting, $products, $operationId, $actorId, $marks, $payload, $description) {
+            if ($this->testModeForDispatch()) {
+                if ($marks === [] || $account->client_id === 'demo') {
+                    return $this->recordTest($account, OzonOperation::Ship, $payload, $description, $operationId, $actorId, $marks);
+                }
                 return $this->recordTest($account, OzonOperation::SetExemplars, [
                     'posting_number' => $posting,
                     'products' => collect($marks)->map(fn ($codes, $id) => [
@@ -102,7 +98,21 @@ final class Marketplace
                     ])->values()->all(),
                 ], "Передать маркировку отправления Ozon №{$posting}", $operationId, $actorId);
             }
-            $this->saveMarks($account, $posting, $marks, $operationId, $actorId);
+            if ($account->client_id !== 'demo') {
+                $remote = $this->send($account, OzonOperation::GetShipment, ['posting_number' => $posting],
+                    'Прочитать статус отправления Ozon', $operationId, $actorId)['data'];
+                $status = $remote['result']['status'] ?? $remote['status'] ?? null;
+                if ($status === 'cancelled') {
+                    return ['outcome' => 'canceled'];
+                }
+                abort_unless($status === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
+                if ($marks !== []) {
+                    $this->saveMarks($account, $posting, $marks, $operationId, $actorId);
+                } else {
+                    abort_unless(collect($products)->every(fn (array $product) => ($product['marked'] ?? null) === false),
+                        422, 'Рабочая сборка недоступна без подтверждения требований маркировки.');
+                }
+            }
             return $this->send($account, OzonOperation::Ship, $payload, $description, $operationId, $actorId);
         });
     }
@@ -169,12 +179,10 @@ final class Marketplace
 
     public function createLabel(object $account, string $posting, int $worker): int
     {
-        $response = $this->withModeLock(LOCK_SH, function () use ($account, $posting, $worker) {
-            abort_if($this->testMode(), 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
-            return $this->send($account, OzonOperation::CreateLabel, ['posting_numbers' => [$posting]],
-                'Запросить этикетку Ozon', null, $worker)['data'];
-        });
-        $tasks = collect($response['tasks'] ?? []);
+        $result = $this->dispatch($account, OzonOperation::CreateLabel, ['posting_numbers' => [$posting]],
+            'Запросить этикетку Ozon', actorId: $worker);
+        abort_if($result['outcome'] === 'simulated', 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
+        $tasks = collect($result['data']['tasks'] ?? []);
         $task = $tasks->firstWhere('task_type', 'big_label') ?? $tasks->first();
         abort_unless(($task['task_id'] ?? 0) > 0, 502, 'Ozon не вернул задание на этикетку.');
         return (int) $task['task_id'];
@@ -182,8 +190,9 @@ final class Marketplace
 
     public function label(object $account, int $task, int $worker): array
     {
-        $data = $this->send($account, OzonOperation::GetLabel, ['task_id' => $task],
-            'Получить этикетку Ozon', null, $worker)['data'];
+        $result = $this->dispatch($account, OzonOperation::GetLabel, ['task_id' => $task], 'Получить этикетку Ozon', actorId: $worker);
+        abort_if($result['outcome'] === 'simulated', 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
+        $data = $result['data'];
         $status = $data['status']['code'] ?? null;
         if (in_array($status, ['pending', 'in_progress'], true)) {
             return ['state' => 'pending'];
@@ -202,24 +211,18 @@ final class Marketplace
         OzonOperation $operation,
         array $payload,
         string $description,
-        ?string $operationId = null,
-        bool $liveAllowed = false,
         ?int $actorId = null,
-        array $marks = [],
     ): array {
         $actorId ??= request()->user()?->id;
-        if (!$operation->changesData()) {
-            return $this->send($account, $operation, $payload, $description, $operationId, $actorId);
-        }
+        return $this->withModeLock(LOCK_SH, fn () => $this->testModeForDispatch()
+            ? $this->recordTest($account, $operation, $payload, $description, null, $actorId)
+            : $this->send($account, $operation, $payload, $description, null, $actorId));
+    }
 
-        return $this->withModeLock(LOCK_SH, function () use ($account, $operation, $payload, $description, $operationId, $liveAllowed, $actorId, $marks) {
-            if (!$this->testMode()) {
-                abort_unless($liveAllowed, 422, 'Рабочая сборка недоступна без подтверждения требований маркировки.');
-                return $this->send($account, $operation, $payload, $description, $operationId, $actorId);
-            }
-
-            return $this->recordTest($account, $operation, $payload, $description, $operationId, $actorId, $marks);
-        });
+    private function testModeForDispatch(): bool
+    {
+        // Use the current setting even if the caller opened its database transaction before a mode switch.
+        return (bool) DB::table('wms_settings')->where('id', 1)->sharedLock()->value('test_mode');
     }
 
     private function recordTest(

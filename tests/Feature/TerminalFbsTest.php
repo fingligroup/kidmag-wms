@@ -18,23 +18,36 @@ class TerminalFbsTest extends TestCase
     private const MARK = self::CIS."\x1d91ABC1\x1d92SIGNATURE";
     private const URL = 'https://api-seller.ozon.ru';
 
-    public function test_deferred_row_can_be_resumed_and_test_completion_prints_without_ozon_writes(): void
+    public function test_deferred_row_can_be_resumed_and_test_completion_prints_without_contacting_ozon(): void
     {
         $row = $this->assignedRow();
-        Http::fake([self::URL.'/v3/posting/fbs/get' => Http::response(['result' => ['status' => 'awaiting_packaging']])]);
+        Http::fake();
 
         $this->event($row, 'deferred')->assertOk()->assertJsonPath('status', 'deferred');
         $this->event($row, 'working')->assertOk()->assertJsonPath('status', 'working');
         $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
             ->assertOk()->assertJsonPath('marking_message', 'Код отсканирован. Он будет передан в Ozon после сборки.');
         Http::assertNothingSent();
+        $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
         $this->event($row, 'complete', $this->scans())->assertOk()->assertJson([
             'status' => 'simulated', 'marks_sent' => false,
         ]);
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJson(['state' => 'test', 'posting' => '1701']);
         $entry = json_decode(trim(file_get_contents(storage_path('logs/marketplace-test.log'))), true, flags: JSON_THROW_ON_ERROR);
         $this->assertSame(self::MARK, $entry['request']['body']['products'][0]['exemplars'][0]['marks'][0]['mark']);
-        Http::assertNotSent(fn ($request) => $request->url() === self::URL.'/v6/fbs/posting/product/exemplar/set');
+        Http::assertNothingSent();
+    }
+
+    public function test_test_completion_cannot_print_when_the_debug_log_write_fails(): void
+    {
+        $row = $this->assignedRow();
+        Http::fake();
+        mkdir(storage_path('logs/marketplace-test.log'));
+
+        $this->event($row, 'complete', $this->scans())->assertStatus(502);
+        $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
+        Http::assertNothingSent();
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'assigned']);
     }
 
     public function test_marketplace_rejection_blocks_completion_and_label_printing(): void
