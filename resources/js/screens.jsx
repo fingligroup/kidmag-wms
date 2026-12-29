@@ -84,7 +84,7 @@ function Filter({ label, value, options, change }) {
 
 export function Orders({ rows, context }) {
     const { workspace, setModal } = context;
-    const [excluded, setExcluded] = useState([]);
+    const [selectedIds, setSelectedIds] = useState(() => new Set());
     const [search, setSearch] = useState('');
     const [status, setStatus] = useState('');
     const [platform, setPlatform] = useState('');
@@ -100,8 +100,15 @@ export function Orders({ rows, context }) {
             && words.join(' ').toLowerCase().includes(search.trim().toLowerCase());
     });
     const eligible = matches.filter(row => row.status === 'new' && !row.deleted_at);
-    const chosen = eligible.filter(row => !excluded.includes(row.id));
-    const check = (ids, checked) => setExcluded(previous => checked ? previous.filter(id => !ids.includes(id)) : [...new Set([...previous, ...ids])]);
+    const chosen = eligible.filter(row => selectedIds.has(row.id));
+    const check = (ids, checked) => setSelectedIds(previous => {
+        const next = new Set(previous);
+        for (const id of ids) {
+            if (checked) next.add(id);
+            else next.delete(id);
+        }
+        return next;
+    });
     return <>
         <div className="panel-header toolbar">
             {['FBS', 'realFBS'].map(type => <Button key={type} variant={delivery === type ? 'contained' : 'outlined'}
