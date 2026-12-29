@@ -93,9 +93,21 @@ final class Marking
             }
             return null;
         }
-        $credentials = $this->credentialsForOrder($account, $orderEntity);
-        abort_unless($credentials?->api_key, 422, 'В WMS нужен токен True API для юрлица этого отправления.');
-        $expectedInn = $this->expectedOrderInn($account, $credentials, $orderEntity);
+        $organizations = DB::table('marking_accounts')->get(['inn', 'name', 'api_key']);
+        $linked = $organizations->firstWhere('inn', '===', $account->marking_inn);
+        $orderName = $this->normalizeEntityName($orderEntity ?? '');
+        abort_if($orderName === '' && !$linked, 422,
+            'В WMS не указано юрлицо отправления. Заполните его в настройках кабинета Ozon.');
+        $matches = $organizations->filter(fn ($row) => $this->normalizeEntityName($row->name) === $orderName);
+        $seller = $matches->count() === 1 ? $matches->first() : null;
+        if ($linked && ($orderName === '' || $matches->containsStrict('inn', $linked->inn))) {
+            $seller ??= $linked;
+        }
+        abort_if($matches->count() > 1 && !$seller, 422,
+            'В настройках «Честного ЗНАКа» несколько записей для юрлица заказа. Выберите нужное юрлицо по ИНН в кабинете Ozon.');
+
+        $credentials = $this->credentialsForOrder($organizations, $linked, $seller);
+        $expectedInn = $seller?->inn;
         $expected = 'Юрлицо отправления — '.($orderEntity ?: $credentials->name)
             .($expectedInn === null ? '.' : " (ИНН {$expectedInn}).");
 
@@ -129,27 +141,27 @@ final class Marking
 
         $byCode = collect($entries)->keyBy('cisInfo.requestedCis');
         $owners = [];
+        $confirmedInn = $expectedInn;
         foreach ($codes as $index => $code) {
             $entry = $byCode->get($code, []);
-            $owner = $entry['cisInfo']['ownerInn'] ?? '';
+            $owner = (string) ($entry['cisInfo']['ownerInn'] ?? '');
             $unit = $index + 1;
             $detail = $this->errorDetail($entry, $sensitive) ?? 'Не подтвердил владельца кода.';
             $errorCode = (string) ($entry['errorCode'] ?? '');
             abort_unless(($entry['cisInfo']['cis'] ?? null) === $code && empty($entry['errorCode'])
-                && preg_match('/\A(?:[0-9]{10}|[0-9]{12})\z/', (string) $owner), $errorCode === '504' ? 502 : 422,
+                && preg_match('/\A(?:[0-9]{10}|[0-9]{12})\z/', $owner), $errorCode === '504' ? 502 : 422,
                 $prefix.": единица №{$unit}. {$detail}");
             $ownerName = $this->safeText($entry['cisInfo']['ownerName'] ?? null, $sensitive);
             $ownerLabel = $ownerName === null ? "ИНН {$owner}" : "{$ownerName} (ИНН {$owner})";
-            $orderInn = $expectedInn;
-            if ($orderInn === null && $ownerName !== null
-                && $this->normalizeEntityName($ownerName) === $this->normalizeEntityName($orderEntity ?? '')) {
-                $orderInn = $credentials->inn;
+            $unitMessage = $prefix.": единица №{$unit}. Владелец кода — {$ownerLabel}.";
+            if ($confirmedInn === null) {
+                abort_if($ownerName === null, 422, $unitMessage
+                    .' В ответе API нет названия владельца, а ИНН продавца заказа неизвестен.');
+                abort_unless($this->sameOwnerName($orderName, $ownerName, $owner), 422, $unitMessage
+                    .' Название владельца не совпадает с юрлицом заказа.');
+                $confirmedInn = $owner;
             }
-            abort_if($orderInn === null, 422, $prefix.": единица №{$unit}. Владелец кода — {$ownerLabel}. "
-                .'Не удалось определить ИНН юрлица из заказа. Проверьте настройки юрлица в WMS.');
-            if ((string) $owner !== $orderInn) {
-                abort(422, $prefix.": единица №{$unit}. Владелец кода — {$ownerLabel}. ИНН не совпадает.");
-            }
+            abort_if($owner !== $confirmedInn, 422, $unitMessage.' ИНН не совпадает.');
             $owners[$ownerLabel] = true;
         }
         return $prefix.': владелец подтверждён — '.implode(', ', array_keys($owners)).'.';
@@ -180,39 +192,31 @@ final class Marking
         return $text === '' ? null : mb_substr($text, 0, 300);
     }
 
-    private function credentialsForOrder(object $account, ?string $orderEntity): ?object
+    private function credentialsForOrder(Collection $organizations, ?object $linked, ?object $seller): object
     {
-        $organizations = DB::table('marking_accounts');
-        if ($account->marking_inn) {
-            return $organizations->where('inn', $account->marking_inn)->first();
+        if (filled($linked?->api_key)) {
+            return $linked;
+        }
+        if (filled($seller?->api_key)) {
+            return $seller;
         }
 
-        abort_if($this->normalizeEntityName($orderEntity ?? '') === '', 422,
-            'В WMS не указано юрлицо отправления. Заполните его в настройках кабинета Ozon.');
-        $matches = $this->organizationsNamed($orderEntity);
-        abort_if($matches->isEmpty(), 422, "В настройках «Честного ЗНАКа» нет записи для {$orderEntity}. Проверьте название или выберите юрлицо по ИНН в кабинете Ozon.");
-        abort_if($matches->count() > 1, 422, "В настройках «Честного ЗНАКа» несколько записей для {$orderEntity}. Выберите нужное юрлицо по ИНН в кабинете Ozon.");
-        return $matches->first();
+        $available = $organizations->filter(fn ($row) => filled($row->api_key));
+        abort_if($available->isEmpty(), 422, 'В настройках «Честного ЗНАКа» нет токена True API.');
+        abort_if($available->count() > 1, 422,
+            'В настройках «Честного ЗНАКа» несколько токенов. Выберите организацию для запросов в настройках кабинета Ozon.');
+        return $available->first();
     }
 
-    private function expectedOrderInn(object $account, object $credentials, ?string $orderEntity): ?string
+    private function sameOwnerName(string $orderName, string $ownerName, string $ownerInn): bool
     {
-        if (!$account->marking_inn || blank($orderEntity)) {
-            return $credentials->inn;
+        $ownerName = $this->normalizeEntityName($ownerName);
+        if (strlen($ownerInn) === 12) {
+            $entrepreneur = '/\A(?:ип|индивидуальный предприниматель) /u';
+            $orderName = preg_replace($entrepreneur, '', $orderName);
+            $ownerName = preg_replace($entrepreneur, '', $ownerName);
         }
-
-        $matches = $this->organizationsNamed($orderEntity);
-        if ($matches->count() === 1) {
-            return $matches->first()->inn;
-        }
-        return $matches->contains('inn', $credentials->inn) ? $credentials->inn : null;
-    }
-
-    private function organizationsNamed(string $name): Collection
-    {
-        $normalized = $this->normalizeEntityName($name);
-
-        return DB::table('marking_accounts')->get()->filter(fn ($row) => $this->normalizeEntityName($row->name) === $normalized);
+        return $orderName !== '' && $ownerName === $orderName;
     }
 
     private function normalizeEntityName(string $name): string

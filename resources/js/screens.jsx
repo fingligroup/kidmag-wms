@@ -653,9 +653,9 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 <TextField required name="name" label="Название кабинета" defaultValue={modal.account.name} />
                 <TextField required name="client_id" label="Client ID" defaultValue={modal.account.client_id} slotProps={{ input: { readOnly: modal.account.client_id === 'demo' } }} />
                 <TextField name="entity" label="Юридическое лицо" defaultValue={modal.account.entity || ''} />
-                <TextField select name="marking_inn" label="Юрлицо в «Честном ЗНАКе»"
+                <TextField select name="marking_inn" label="Организация для запросов в «Честный ЗНАК»"
                     defaultValue={modal.account.marking_inn || ''}>
-                    <MenuItem value="">Не выбрано</MenuItem>
+                    <MenuItem value="">Автоматически</MenuItem>
                     {workspace.marking_accounts.map(account =>
                         <MenuItem key={account.inn} value={account.inn}>{account.name} · {account.inn}</MenuItem>)}
                 </TextField>

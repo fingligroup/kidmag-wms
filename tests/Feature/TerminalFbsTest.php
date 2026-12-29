@@ -87,14 +87,52 @@ class TerminalFbsTest extends TestCase
         $this->event($row, 'complete', $this->scans())->assertOk()->assertJsonPath('status', 'simulated');
     }
 
-    public function test_one_saved_token_is_not_used_for_an_unmatched_order_entity(): void
+    public function test_only_saved_token_looks_up_a_code_for_a_seller_without_a_marking_account(): void
     {
         $row = $this->assignedRow();
-        DB::table('marketplace_accounts')->where('client_id', '42')->update(['marking_inn' => null]);
-        DB::table('marking_accounts')->where('inn', self::INN)->update(['name' => 'Поставщик']);
+        DB::table('marketplace_accounts')->where('client_id', '42')->update([
+            'entity' => 'ИП Тестов Иван Иванович', 'marking_inn' => null,
+        ]);
+        DB::table('marking_accounts')->where('inn', self::INN)->update(['name' => 'ООО «Поставщик»']);
+        $endpoint = config('wms.true_api_url').'/cises/info';
+        $code = ['requestedCis' => self::CIS, 'cis' => self::CIS];
+        Http::fake([$endpoint => Http::sequence()
+            ->push([['cisInfo' => $code + ['ownerInn' => '999999999999', 'ownerName' => 'ТЕСТОВ ИВАН ИВАНОВИЧ']]])
+            ->push([['cisInfo' => $code + ['ownerInn' => self::INN, 'ownerName' => 'ООО «Поставщик»']]])
+            ->push([['cisInfo' => $code + ['ownerInn' => '999999999999']]])]);
+
+        $scan = $row + ['unit' => 0, 'mark' => self::CIS];
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertOk()->assertJsonPath('marking_message',
+            "Юрлицо отправления — ИП Тестов Иван Иванович.\n"
+            .'«Честный ЗНАК» (HTTP 200): владелец подтверждён — ТЕСТОВ ИВАН ИВАНОВИЧ (ИНН 999999999999).');
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()->assertJsonPath('message',
+                "Юрлицо отправления — ИП Тестов Иван Иванович.\n"
+                .'«Честный ЗНАК» (HTTP 200): единица №1. Владелец кода — ООО «Поставщик» (ИНН 123456789012). '
+                .'Название владельца не совпадает с юрлицом заказа.');
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()->assertJsonPath('message',
+            "Юрлицо отправления — ИП Тестов Иван Иванович.\n"
+            .'«Честный ЗНАК» (HTTP 200): единица №1. Владелец кода — ИНН 999999999999. '
+            .'В ответе API нет названия владельца, а ИНН продавца заказа неизвестен.');
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($request) => $request->url() !== $endpoint
+            || !$request->hasHeader('Authorization', 'Bearer test-token') || $request->data() !== [self::CIS]);
+    }
+
+    public function test_multiple_unrelated_tokens_require_a_selection_for_an_unconfigured_seller(): void
+    {
+        $row = $this->assignedRow();
+        DB::table('marketplace_accounts')->where('client_id', '42')->update([
+            'entity' => 'ИП Тестов Иван Иванович', 'marking_inn' => null,
+        ]);
+        DB::table('marking_accounts')->insert([
+            'inn' => '9999999999', 'name' => 'ООО «Другой кабинет»', 'api_key' => Crypt::encryptString('another-token'),
+        ]);
+        Http::fake();
+
         $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
             ->assertUnprocessable()->assertJsonPath('message',
-                'В настройках «Честного ЗНАКа» нет записи для ООО «Пример А». Проверьте название или выберите юрлицо по ИНН в кабинете Ozon.');
+                'В настройках «Честного ЗНАКа» несколько токенов. Выберите организацию для запросов в настройках кабинета Ozon.');
+        Http::assertNothingSent();
     }
 
     public function test_marking_scan_compares_the_api_owner_with_the_order_seller_instead_of_the_token_owner(): void
@@ -127,7 +165,7 @@ class TerminalFbsTest extends TestCase
         $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()
             ->assertJsonPath('message', "Юрлицо отправления — ООО «Из заказа».\n"
                 .'«Честный ЗНАК» (HTTP 200): единица №1. Владелец кода — ООО «Пример А» (ИНН 123456789012). '
-                .'Не удалось определить ИНН юрлица из заказа. Проверьте настройки юрлица в WMS.');
+                .'Название владельца не совпадает с юрлицом заказа.');
         Http::assertSentCount(3);
         Http::assertNotSent(fn ($request) => !$request->hasHeader('Authorization', 'Bearer test-token'));
     }
