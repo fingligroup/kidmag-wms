@@ -154,11 +154,12 @@ export function Lists({ context: { workspace, setModal } }) {
             {workspace.lists.map(list => {
                 const rows = list.rows;
                 const count = rows.filter(order => ['simulated', 'done'].includes(order.status)).length;
-                const status = rows.every(r => finished.includes(r.status)) ? 'Обработан'
-                    : rows.some(r => r.status !== 'assigned') ? 'Сборка началась' : 'Ожидает сборки';
+                const [status, color] = rows.length > 0 && rows.every(row => finished.includes(row.status))
+                    ? (count > 0 ? ['Собран', 'green'] : ['Обработан', 'blue'])
+                    : rows.some(row => row.status !== 'assigned') ? ['Сборка началась', 'amber'] : ['Ожидает сборки', 'blue'];
                 return <TableRow key={list.id}><TableCell>№{list.id} · версия 1</TableCell>
                     <TableCell>{deliveryLabel(list.delivery)}</TableCell><TableCell>{pickDate(list)}</TableCell>
-                    <TableCell>{status}</TableCell><TableCell>{count} из {rows.length}
+                    <TableCell><Chip className={'status ' + color} size="small" label={status} /></TableCell><TableCell>{count} из {rows.length}
                         {['working', 'deferred', 'issue', 'canceled', 'withdrawn'].map(key => {
                             const n = rows.filter(row => row.status === key).length;
                             return n ? <small key={key}>{states[key][0]} · {n}</small> : null;

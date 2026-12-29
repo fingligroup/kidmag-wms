@@ -104,7 +104,7 @@ class TerminalFbsTest extends TestCase
         $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'assigned']);
     }
 
-    public function test_live_completion_submits_exemplars_and_reuses_the_label_task_until_cancellation(): void
+    public function test_live_completion_preserves_assembly_when_label_printing_fails(): void
     {
         $row = $this->assignedRow();
         app(Marketplace::class)->setTestMode(false);
@@ -125,6 +125,7 @@ class TerminalFbsTest extends TestCase
                 ->push(['result' => ['status' => 'awaiting_deliver']])
                 ->push(['result' => ['status' => 'awaiting_deliver']])
                 ->push(['result' => ['status' => 'awaiting_deliver']])
+                ->push(['result' => ['status' => 'awaiting_deliver']])
                 ->push(['result' => ['status' => 'cancelled']]),
             self::URL.'/v6/fbs/posting/product/exemplar/create-or-get' => Http::response([
                 'products' => [['product_id' => $productId, 'exemplars' => [
@@ -135,11 +136,12 @@ class TerminalFbsTest extends TestCase
             self::URL.'/v6/fbs/posting/product/exemplar/set' => Http::response(),
             self::URL.'/v5/fbs/posting/product/exemplar/status' => Http::response(['status' => 'ship_available']),
             self::URL.'/v4/posting/fbs/ship' => Http::response(['result' => ['1701']]),
-            self::URL.'/v3/posting/fbs/package-label/create' => Http::sequence()->push([
-                'tasks' => [['task_id' => 90, 'task_type' => 'big_label']],
-            ]),
+            self::URL.'/v3/posting/fbs/package-label/create' => Http::sequence()
+                ->push(['tasks' => [['task_id' => 90, 'task_type' => 'big_label']]])
+                ->push(['tasks' => [['task_id' => 91, 'task_type' => 'big_label']]]),
             self::URL.'/v2/posting/fbs/package-label/get' => Http::sequence()
                 ->push(['status' => ['code' => 'pending']])
+                ->push(['status' => ['code' => 'error']])
                 ->push(['status' => ['code' => 'completed'], 'file_url' => 'https://example.test/label.pdf'])
                 ->push(['status' => ['code' => 'completed'], 'file_url' => 'https://example.test/label.pdf']),
         ]);
@@ -171,7 +173,10 @@ class TerminalFbsTest extends TestCase
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('state', 'pending');
         Http::assertNotSent(fn ($request) => $request->url() === self::URL.'/v3/posting/fbs/package-label/create');
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('state', 'pending');
+        $this->postJson('/api/v1/tsd/labels', $row)->assertStatus(502);
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'done', 'label_task_id' => null]);
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('pdf_url', 'https://example.test/label.pdf');
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'done', 'label_task_id' => 91]);
         $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('pdf_url', 'https://example.test/label.pdf');
         $this->postJson('/api/v1/tsd/labels', $row)->assertConflict();
         $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'canceled']);
