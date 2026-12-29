@@ -18,10 +18,17 @@ class TerminalFbsTest extends TestCase
     private const MARK = self::CIS."\x1d91ABC1\x1d92SIGNATURE";
     private const URL = 'https://api-seller.ozon.ru';
 
-    public function test_deferred_row_can_be_resumed_and_test_completion_prints_without_contacting_ozon(): void
+    public function test_test_completion_logs_marks_and_requests_only_the_ozon_label(): void
     {
         $row = $this->assignedRow();
-        Http::fake();
+        Http::fake([
+            self::URL.'/v3/posting/fbs/package-label/create' => Http::response([
+                'tasks' => [['task_id' => 90, 'task_type' => 'big_label']],
+            ]),
+            self::URL.'/v2/posting/fbs/package-label/get' => Http::sequence()
+                ->push(['status' => ['code' => 'pending']])
+                ->push(['status' => ['code' => 'completed'], 'file_url' => 'https://example.test/label.pdf']),
+        ]);
 
         $this->event($row, 'deferred')->assertOk()->assertJsonPath('status', 'deferred');
         $this->event($row, 'working')->assertOk()->assertJsonPath('status', 'working');
@@ -32,10 +39,36 @@ class TerminalFbsTest extends TestCase
         $this->event($row, 'complete', $this->scans())->assertOk()->assertJson([
             'status' => 'simulated', 'marks_sent' => false,
         ]);
-        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJson(['state' => 'test', 'posting' => '1701']);
+        Http::assertNothingSent();
         $entry = json_decode(trim(file_get_contents(storage_path('logs/marketplace-test.log'))), true, flags: JSON_THROW_ON_ERROR);
         $this->assertSame(self::MARK, $entry['request']['body']['products'][0]['exemplars'][0]['marks'][0]['mark']);
-        Http::assertNothingSent();
+
+        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertJsonPath('state', 'pending');
+        $this->postJson('/api/v1/tsd/labels', $row)->assertOk()->assertExactJson([
+            'state' => 'ready', 'pdf_url' => 'https://example.test/label.pdf',
+        ]);
+        Http::assertSentInOrder([
+            fn ($request) => $request->url() === self::URL.'/v3/posting/fbs/package-label/create'
+                && $request->data() === ['posting_numbers' => ['1701']],
+            fn ($request) => $request->url() === self::URL.'/v2/posting/fbs/package-label/get'
+                && $request->data() === ['task_id' => 90],
+            fn ($request) => $request->url() === self::URL.'/v2/posting/fbs/package-label/get'
+                && $request->data() === ['task_id' => 90],
+        ]);
+    }
+
+    public function test_ozon_label_refusal_does_not_confirm_a_test_assembly_at_ozon(): void
+    {
+        $row = $this->assignedRow();
+        Http::fake([
+            self::URL.'/v3/posting/fbs/package-label/create' => Http::response(['message' => 'The next postings are not ready'], 400),
+        ]);
+
+        $this->event($row, 'complete', $this->scans())->assertOk()->assertJsonPath('status', 'simulated');
+        $this->postJson('/api/v1/tsd/labels', $row)->assertConflict()->assertJsonPath('message',
+            'Ozon пока не выдаёт этикетку для этого отправления. Проверьте его статус в кабинете Ozon.');
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas('shipments', ['id' => $row['shipment_id'], 'status' => 'simulated', 'label_task_id' => null]);
     }
 
     public function test_test_completion_cannot_print_when_the_debug_log_write_fails(): void

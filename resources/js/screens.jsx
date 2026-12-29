@@ -301,7 +301,7 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
             <div className="setting-icon purple"><ScienceOutlined /></div>
             <div className="setting-text">
                 <Typography variant="h6" component="h2">Тестовый режим</Typography>
-                <Typography color="text.secondary">Запросы к API маркетплейсов записываются только в журнал. Для тестовой сборки доступна этикетка TEST.</Typography>
+                <Typography color="text.secondary">Запросы сборки и обновления заказов записываются в журнал. PDF-этикетки загружаются из Ozon.</Typography>
                 <code>storage/logs/marketplace-test.log</code>
             </div>
             <FormControlLabel label={workspace.test_mode ? 'Включён' : 'Выключен'} labelPlacement="start"

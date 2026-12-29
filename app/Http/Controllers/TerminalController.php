@@ -118,11 +118,15 @@ class TerminalController extends Controller
                 };
             }
 
-            $query->update([
+            $updates = [
                 'status' => $result['status'],
                 'issue' => $body['reason'] ?? null,
                 'updated_at' => now(),
-            ]);
+            ];
+            if ($body['event'] === 'complete') {
+                $updates['label_task_id'] = null;
+            }
+            $query->update($updates);
             DB::table('picking_events')->insert([
                 'id' => $body['id'],
                 'shipment_id' => $row->id,
@@ -234,27 +238,28 @@ class TerminalController extends Controller
             409, 'Этикетка доступна для завершённого отправления FBS.');
         $account = DB::table('marketplace_accounts')->find($row->account_id);
         try {
-            if ($row->status === 'simulated' || $account->client_id === 'demo') {
+            if ($account->client_id === 'demo') {
                 return ['state' => 'test', 'posting' => $row->posting];
             }
-            $data = $marketplace->shipment($account, $row->posting, $worker);
-            abort_if($data === null, 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
-            $status = $data['result']['status'] ?? $data['status'] ?? null;
-            if ($status === 'cancelled') {
-                DB::table('shipments')->where('id', $row->id)->update(['status' => 'canceled', 'updated_at' => now()]);
-                abort(409, 'Отправление отменено Ozon. Печать заблокирована.');
+            if ($row->status === 'done' && ($data = $marketplace->shipment($account, $row->posting, $worker)) !== null) {
+                $status = $data['result']['status'] ?? $data['status'] ?? null;
+                if ($status === 'cancelled') {
+                    DB::table('shipments')->where('id', $row->id)->update(['status' => 'canceled', 'updated_at' => now()]);
+                    abort(409, 'Отправление отменено Ozon. Печать заблокирована.');
+                }
+                abort_unless(is_string($status) && $status !== '', 502, 'Ozon не подтвердил статус отправления.');
+                $substatus = $data['result']['substatus'] ?? $data['substatus'] ?? null;
+                abort_if($substatus === 'ship_failed', 409, 'Ozon отклонил сборку отправления. Печать заблокирована.');
+                if ($status === 'awaiting_packaging') {
+                    return ['state' => 'pending'];
+                }
             }
-            abort_unless(is_string($status) && $status !== '', 502, 'Ozon не подтвердил статус отправления.');
-            $substatus = $data['result']['substatus'] ?? $data['substatus'] ?? null;
-            abort_if($substatus === 'ship_failed', 409, 'Ozon отклонил сборку отправления. Печать заблокирована.');
-            if ($status === 'awaiting_packaging') {
-                return ['state' => 'pending'];
-            }
+            $printableStatus = $row->status;
             $row = $this->currentRow($body);
-            abort_unless($row->status === 'done', 409, 'Печать больше недоступна.');
-            $task = $row->label_task_id ?? DB::transaction(function () use ($body, $marketplace, $worker, $account) {
+            abort_unless($row->status === $printableStatus, 409, 'Печать больше недоступна.');
+            $task = $row->label_task_id ?? DB::transaction(function () use ($body, $marketplace, $worker, $account, $printableStatus) {
                 $locked = $this->currentRow($body, lock: true);
-                abort_unless($locked->status === 'done', 409, 'Печать больше недоступна.');
+                abort_unless($locked->status === $printableStatus, 409, 'Печать больше недоступна.');
                 if ($locked->label_task_id !== null) {
                     return $locked->label_task_id;
                 }
@@ -265,9 +270,9 @@ class TerminalController extends Controller
             $result = $marketplace->label($account, (int) $task, $worker);
             if ($result['state'] === 'error') {
                 DB::table('shipments')->where('id', $row->id)->where('label_task_id', $task)->update(['label_task_id' => null]);
-                abort(502, 'Ozon не сформировал этикетку. Повторите печать.');
+                abort(502, 'Ozon не сформировал этикетку. Проверьте статус отправления и повторите печать.');
             }
-            abort_unless($this->currentRow($body)->status === 'done', 409, 'Печать больше недоступна.');
+            abort_unless($this->currentRow($body)->status === $printableStatus, 409, 'Печать больше недоступна.');
             return $result;
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;

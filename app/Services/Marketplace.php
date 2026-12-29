@@ -20,6 +20,11 @@ enum OzonOperation: string
     case ExemplarStatus = '/v5/fbs/posting/product/exemplar/status';
     case CreateLabel = '/v3/posting/fbs/package-label/create';
     case GetLabel = '/v2/posting/fbs/package-label/get';
+
+    public function isLabelRequest(): bool
+    {
+        return $this === self::CreateLabel || $this === self::GetLabel;
+    }
 }
 
 final class Marketplace
@@ -181,7 +186,6 @@ final class Marketplace
     {
         $result = $this->dispatch($account, OzonOperation::CreateLabel, ['posting_numbers' => [$posting]],
             'Запросить этикетку Ozon', actorId: $worker);
-        abort_if($result['outcome'] === 'simulated', 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
         $tasks = collect($result['data']['tasks'] ?? []);
         $task = $tasks->firstWhere('task_type', 'big_label') ?? $tasks->first();
         abort_unless(($task['task_id'] ?? 0) > 0, 502, 'Ozon не вернул задание на этикетку.');
@@ -191,13 +195,12 @@ final class Marketplace
     public function label(object $account, int $task, int $worker): array
     {
         $result = $this->dispatch($account, OzonOperation::GetLabel, ['task_id' => $task], 'Получить этикетку Ozon', actorId: $worker);
-        abort_if($result['outcome'] === 'simulated', 409, 'Рабочая этикетка недоступна в тестовом режиме WMS.');
         $data = $result['data'];
         $status = $data['status']['code'] ?? null;
         if (in_array($status, ['pending', 'in_progress'], true)) {
             return ['state' => 'pending'];
         }
-        if ($status === 'error' || !empty($data['status']['unprinted_postings'])) {
+        if ($status === 'error' || !empty($data['status']['unprinted_postings']) || !empty($data['unprinted_postings'])) {
             return ['state' => 'error'];
         }
         $url = $data['file_url'] ?? '';
@@ -214,7 +217,7 @@ final class Marketplace
         ?int $actorId = null,
     ): array {
         $actorId ??= request()->user()?->id;
-        return $this->withModeLock(LOCK_SH, fn () => $this->testModeForDispatch()
+        return $this->withModeLock(LOCK_SH, fn () => !$operation->isLabelRequest() && $this->testModeForDispatch()
             ? $this->recordTest($account, $operation, $payload, $description, null, $actorId)
             : $this->send($account, $operation, $payload, $description, null, $actorId));
     }
@@ -309,6 +312,8 @@ final class Marketplace
             $this->journal->record($entry + ['outcome' => 'failed', 'http_status' => $response->status()]);
             abort_if($operation === OzonOperation::SetExemplars && in_array($response->status(), [400, 422], true),
                 422, 'Ozon отклонил данные маркировки. Проверьте коды экземпляров.');
+            abort_if($operation === OzonOperation::CreateLabel && in_array($response->status(), [400, 409, 422], true),
+                409, 'Ozon пока не выдаёт этикетку для этого отправления. Проверьте его статус в кабинете Ozon.');
             $message = match ($response->status()) {
                 401 => 'Проверьте Client ID и API-ключ.',
                 403 => str_contains(strtolower((string) $response->json('message')), 'deactivated')
