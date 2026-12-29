@@ -91,9 +91,45 @@ class TerminalFbsTest extends TestCase
     {
         $row = $this->assignedRow();
         DB::table('marketplace_accounts')->where('client_id', '42')->update(['marking_inn' => null]);
+        DB::table('marking_accounts')->where('inn', self::INN)->update(['name' => 'Поставщик']);
         $this->postJson('/api/v1/tsd/marking/check', $row + ['unit' => 0, 'mark' => self::CIS])
             ->assertUnprocessable()->assertJsonPath('message',
                 'В настройках «Честного ЗНАКа» нет записи для ООО «Пример А». Проверьте название или выберите юрлицо по ИНН в кабинете Ozon.');
+    }
+
+    public function test_marking_scan_compares_the_api_owner_with_the_order_seller_instead_of_the_token_owner(): void
+    {
+        $row = $this->assignedRow();
+        $sellerInn = '9999999999';
+        DB::table('marking_accounts')->insert([
+            'inn' => $sellerInn, 'name' => 'ООО «Из заказа»', 'api_key' => Crypt::encryptString('seller-token'),
+        ]);
+        $listId = DB::table('shipments')->where('id', $row['shipment_id'])->value('list_id');
+        DB::table('picking_lists')->where('id', $listId)->update([
+            'snapshot' => json_encode([['id' => $row['shipment_id'], 'entity' => 'ООО «Из заказа»']], JSON_THROW_ON_ERROR),
+        ]);
+        $endpoint = config('wms.true_api_url').'/cises/info';
+        $entry = ['cisInfo' => ['requestedCis' => self::CIS, 'cis' => self::CIS]];
+        Http::fake([$endpoint => Http::sequence()
+            ->push([['cisInfo' => $entry['cisInfo'] + ['ownerInn' => self::INN, 'ownerName' => 'ООО «Пример А»']]])
+            ->push([['cisInfo' => $entry['cisInfo'] + ['ownerInn' => $sellerInn, 'ownerName' => 'ООО «Из заказа»']]])
+            ->push([['cisInfo' => $entry['cisInfo'] + ['ownerInn' => self::INN, 'ownerName' => 'ООО «Пример А»']]])]);
+
+        $scan = $row + ['unit' => 0, 'mark' => self::CIS];
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()
+            ->assertJsonPath('message', "Юрлицо отправления — ООО «Из заказа» (ИНН {$sellerInn}).\n"
+                .'«Честный ЗНАК» (HTTP 200): единица №1. Владелец кода — ООО «Пример А» (ИНН 123456789012). ИНН не совпадает.');
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertOk()
+            ->assertJsonPath('marking_message', "Юрлицо отправления — ООО «Из заказа» (ИНН {$sellerInn}).\n"
+                ."«Честный ЗНАК» (HTTP 200): владелец подтверждён — ООО «Из заказа» (ИНН {$sellerInn}).");
+
+        DB::table('marking_accounts')->where('inn', $sellerInn)->delete();
+        $this->postJson('/api/v1/tsd/marking/check', $scan)->assertUnprocessable()
+            ->assertJsonPath('message', "Юрлицо отправления — ООО «Из заказа».\n"
+                .'«Честный ЗНАК» (HTTP 200): единица №1. Владелец кода — ООО «Пример А» (ИНН 123456789012). '
+                .'Не удалось определить ИНН юрлица из заказа. Проверьте настройки юрлица в WMS.');
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($request) => !$request->hasHeader('Authorization', 'Bearer test-token'));
     }
 
     public function test_live_completion_submits_exemplars_and_reuses_the_label_task_until_cancellation(): void
@@ -162,7 +198,7 @@ class TerminalFbsTest extends TestCase
         $this->withToken($token);
         $list = DB::table('picking_lists')->insertGetId(['created_at' => now()]);
         $accountId = DB::table('marketplace_accounts')->where('client_id', 'demo')->value('id');
-        DB::table('marking_accounts')->insert(['inn' => self::INN, 'name' => 'Поставщик', 'api_key' => Crypt::encryptString('test-token')]);
+        DB::table('marking_accounts')->insert(['inn' => self::INN, 'name' => 'ООО «Пример А»', 'api_key' => Crypt::encryptString('test-token')]);
         DB::table('marketplace_accounts')->where('id', $accountId)->update([
             'client_id' => '42', 'api_key' => Crypt::encryptString('ozon-token'), 'marking_inn' => self::INN,
         ]);
