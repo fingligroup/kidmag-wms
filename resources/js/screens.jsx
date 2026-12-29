@@ -84,6 +84,7 @@ function Filter({ label, value, options, change }) {
 
 export function Orders({ rows, context }) {
     const { workspace, setModal } = context;
+    const showOzonStatus = workspace.test_mode;
     const [selectedIds, setSelectedIds] = useState(() => new Set());
     const [search, setSearch] = useState('');
     const [status, setStatus] = useState('');
@@ -132,7 +133,8 @@ export function Orders({ rows, context }) {
             indeterminate={chosen.length > 0 && chosen.length < eligible.length} disabled={!eligible.length}
             onChange={(_, checked) => check(eligible.map(row => row.id), checked)}
             slotProps={{ input: { 'aria-label': 'Выбрать все доступные заказы' } }} />,
-            'Отправление', 'Изображение', 'Маркетплейс', '1С', 'Площадка и кабинет', 'Срок отгрузки', 'Статус']}>
+            'Отправление', 'Изображение', 'Маркетплейс', '1С', 'Площадка и кабинет', 'Срок отгрузки', 'Статус',
+            ...(showOzonStatus ? ['Статус Ozon'] : [])]}>
             {matches.map(order => <TableRow key={order.id} hover>
                 <TableCell padding="checkbox"><Checkbox disabled={!eligible.includes(order)} checked={chosen.includes(order)}
                     onChange={(_, checked) => check([order.id], checked)} slotProps={{ input: { 'aria-label': 'Выбрать заказ ' + order.posting } }} /></TableCell>
@@ -142,6 +144,7 @@ export function Orders({ rows, context }) {
                 <TableCell>{order.products.map((p, i) => <div key={i}>{p.oneName || '—'}<small>{p.oneArticle || '—'}</small></div>)}</TableCell>
                 <TableCell>Ozon<small>{order.account}</small></TableCell>
                 <TableCell>{date(order.deadline)}</TableCell><TableCell><Status value={order.status} /></TableCell>
+                {showOzonStatus && <TableCell>{order.external_status || '—'}</TableCell>}
             </TableRow>)}
         </Grid>
         {!matches.length && <p className="empty">По фильтрам ничего не найдено.</p>}
