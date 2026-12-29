@@ -35,6 +35,7 @@ final class RecordManagerActivity
             'account' => $id ? "Изменён кабинет Ozon #{$id}" : 'Добавлен кабинет Ozon',
             'deleteAccount' => "Удалён кабинет Ozon #{$id}",
             'markingAccount' => $id ? "Изменена учётная запись маркировки #{$id}" : 'Добавлена учётная запись маркировки',
+            'deleteMarkingAccount' => "Удалена учётная запись маркировки #{$id}",
             'worker' => $id ? "Изменён кладовщик #{$id}" : 'Добавлен кладовщик',
             'deleteWorker' => "Удалён кладовщик #{$id}",
             'sync' => 'Выполнено обновление заказов Ozon',

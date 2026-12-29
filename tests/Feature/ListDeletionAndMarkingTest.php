@@ -68,6 +68,35 @@ class ListDeletionAndMarkingTest extends TestCase
             ->assertJsonMissingPath('marking_accounts.0.api_key')->assertDontSee('new-secret')->assertDontSee('second-secret');
     }
 
+    public function test_manager_can_reveal_and_delete_a_marking_account_after_unlinking_ozon(): void
+    {
+        $inn = '012345678901';
+        $key = 'marking-account-test-key';
+        $manager = auth()->user();
+        $this->postJson('/wms/marking-accounts', ['inn' => $inn, 'name' => 'ИП Тест', 'api_key' => $key])->assertOk();
+        $id = DB::table('marking_accounts')->where('inn', $inn)->value('id');
+        $url = "/wms/marking-accounts/{$id}";
+
+        $result = $this->getJson($url.'/key')->assertOk()->assertExactJson(['api_key' => $key]);
+        $this->assertStringContainsString('no-store', $result->headers->get('Cache-Control'));
+        $this->actingAs(User::factory()->create(['role' => 'worker']));
+        $this->getJson($url.'/key')->assertForbidden()->assertDontSee($key);
+        $this->deleteJson($url)->assertForbidden();
+        $this->actingAs($manager);
+
+        $ozon = DB::table('marketplace_accounts')->where('client_id', 'demo')->first();
+        $fields = ['name' => $ozon->name, 'client_id' => $ozon->client_id, 'entity' => $ozon->entity];
+        $this->putJson('/wms/accounts/'.$ozon->id, $fields + ['marking_inn' => $inn])->assertOk();
+        $this->deleteJson($url)->assertConflict();
+        $this->assertDatabaseHas('marking_accounts', ['id' => $id]);
+        $this->putJson('/wms/accounts/'.$ozon->id, $fields + ['marking_inn' => null])->assertOk();
+
+        $this->deleteJson($url)->assertOk();
+        $this->deleteJson($url)->assertOk();
+        $this->getJson($url.'/key')->assertNotFound();
+        $this->assertDatabaseMissing('marking_accounts', ['id' => $id]);
+    }
+
     public function test_marking_connection_checks_the_saved_token_for_the_selected_inn(): void
     {
         $inn = '012345678901';

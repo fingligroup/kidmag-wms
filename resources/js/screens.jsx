@@ -393,7 +393,12 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
             <Grid headers={['Организация или ИП', 'ИНН', 'API-ключ', 'Действия']}>
                 {workspace.marking_accounts.map(account => <TableRow key={account.id}>
                     <TableCell>{account.name}</TableCell><TableCell>{account.inn}</TableCell>
-                    <TableCell>Задан</TableCell><TableCell>
+                    <TableCell>
+                        <Button disabled={busy} onClick={() => run(async () => {
+                            const { api_key: key } = await api(`marking-accounts/${account.id}/key`);
+                            setModal({ markingKey: { account, key } });
+                        })}>Показать ключ</Button>
+                    </TableCell><TableCell>
                         <Button onClick={() => setModal({ markingAccount: account })}>Редактировать</Button>
                         <Tooltip title="Проверить соединение">
                             <span>
@@ -414,6 +419,7 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                                 </IconButton>
                             </span>
                         </Tooltip>
+                        <Button color="error" disabled={busy} onClick={() => setModal({ removeMarkingAccount: account })}>Удалить</Button>
                     </TableCell>
                 </TableRow>)}
             </Grid>
@@ -452,6 +458,8 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
     const draft = modal?.draft;
     const markingAccount = modal?.markingAccount;
     const markingConnection = modal?.markingConnection;
+    const markingKey = modal?.markingKey;
+    const removeMarkingAccount = modal?.removeMarkingAccount;
     const worker = modal?.worker;
     const removeWorker = modal?.removeWorker;
     return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order || markingConnection ? 'md' : 'sm'}>
@@ -524,6 +532,40 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 </Box>)}
             </DialogContent>
             <DialogActions><Button onClick={dismiss}>Закрыть</Button></DialogActions>
+        </>}
+        {markingKey && <>
+            <DismissibleDialogTitle onClose={dismiss}>API-ключ «Честного ЗНАКа»</DismissibleDialogTitle>
+            <DialogContent dividers>
+                <Typography>{markingKey.account.name} · ИНН {markingKey.account.inn}</Typography>
+                <TextField fullWidth multiline maxRows={8} label="API-ключ" value={markingKey.key} sx={{ mt: 2 }}
+                    slotProps={{ input: { readOnly: true, sx: { fontFamily: 'monospace' } } }} />
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={dismiss}>Закрыть</Button>
+                <Button variant="contained" disabled={busy} onClick={() => run(async () => {
+                    try {
+                        await navigator.clipboard.writeText(markingKey.key);
+                    } catch {
+                        throw new Error('Буфер обмена недоступен. Выделите API-ключ и скопируйте вручную.');
+                    }
+                    flash('API-ключ скопирован.');
+                })}>Скопировать ключ</Button>
+            </DialogActions>
+        </>}
+        {removeMarkingAccount && <>
+            <DismissibleDialogTitle onClose={dismiss}>Удалить учётную запись «Честного ЗНАКа»?</DismissibleDialogTitle>
+            <DialogContent>
+                <Typography>{removeMarkingAccount.name} · ИНН {removeMarkingAccount.inn}</Typography>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={dismiss}>Отмена</Button>
+                <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
+                    await api(`marking-accounts/${removeMarkingAccount.id}`, 'DELETE');
+                    close();
+                    await refresh();
+                    flash('Учётная запись «Честного ЗНАКа» удалена.');
+                })}>Удалить</Button>
+            </DialogActions>
         </>}
         {markingAccount && <Box component="form" onSubmit={event => save(event, fields => markingAccount.id
             ? api('marking-accounts/' + markingAccount.id, 'PUT', fields) : api('marking-accounts', 'POST', fields))}>
