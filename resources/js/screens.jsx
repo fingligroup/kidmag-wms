@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import Close from '@mui/icons-material/Close';
 import Add from '@mui/icons-material/Add';
 import PrintOutlined from '@mui/icons-material/PrintOutlined';
 import HistoryOutlined from '@mui/icons-material/HistoryOutlined';
 import ScienceOutlined from '@mui/icons-material/ScienceOutlined';
 import Search from '@mui/icons-material/Search';
-import NetworkCheckOutlined from '@mui/icons-material/NetworkCheckOutlined';
 import JsBarcode from 'jsbarcode';
 
 const states = {
@@ -388,44 +387,6 @@ export function Settings({ context: { workspace, api, setModal, busy, run, refre
                 : <p className="empty">Добавьте кабинеты для загрузки отправлений.</p>}
         </Paper>
         <Paper className="panel">
-            <div className="panel-header"><Typography variant="h6" component="h2">Честный ЗНАК</Typography>
-                <Button startIcon={<Add />} onClick={() => setModal({ markingAccount: {} })}>Добавить организацию или ИП</Button></div>
-            <Grid headers={['Организация или ИП', 'ИНН', 'API-ключ', 'Действия']}>
-                {workspace.marking_accounts.map(account => <TableRow key={account.id}>
-                    <TableCell>{account.name}</TableCell><TableCell>{account.inn}</TableCell>
-                    <TableCell>
-                        <Button disabled={busy} onClick={() => run(async () => {
-                            const { api_key: key } = await api(`marking-accounts/${account.id}/key`);
-                            setModal({ markingKey: { account, key } });
-                        })}>Показать ключ</Button>
-                    </TableCell><TableCell>
-                        <Button onClick={() => setModal({ markingAccount: account })}>Редактировать</Button>
-                        <Tooltip title="Проверить соединение">
-                            <span>
-                                <IconButton aria-label={`Проверить соединение с «Честным ЗНАКом» для ${account.name}`}
-                                    disabled={busy} onClick={() => run(async () => {
-                                        try {
-                                            const result = await api(`marking-accounts/${account.id}/check-connection`, 'POST');
-                                            setModal({ markingConnection: { account, ...result } });
-                                        } catch (error) {
-                                            const status = error.status ? ` (HTTP ${error.status})` : '';
-                                            setModal({ markingConnection: { account, connected: false, log: [
-                                                'Запрос проверки к WMS завершился ошибкой' + status + '.',
-                                                error.message,
-                                            ] } });
-                                        }
-                                    })}>
-                                    <NetworkCheckOutlined fontSize="small" />
-                                </IconButton>
-                            </span>
-                        </Tooltip>
-                        <Button color="error" disabled={busy} onClick={() => setModal({ removeMarkingAccount: account })}>Удалить</Button>
-                    </TableCell>
-                </TableRow>)}
-            </Grid>
-            {!workspace.marking_accounts.length && <p className="empty">Добавьте организацию или ИП и укажите API-ключ.</p>}
-        </Paper>
-        <Paper className="panel">
             <div className="panel-header"><Typography variant="h6" component="h2">Кладовщики</Typography>
                 <Button startIcon={<Add />} onClick={() => setModal({ worker: {} })}>Добавить кладовщика</Button></div>
             {workspace.workers.length ? <Grid headers={['Имя', 'Логин', 'Действия']}>
@@ -456,13 +417,9 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
     const dismiss = statusEdit ? () => setModal(statusEdit.back) : close;
     const editStatus = (listId, row) => setModal({ statusEdit: { listId, row, target: 'assigned', back: modal } });
     const draft = modal?.draft;
-    const markingAccount = modal?.markingAccount;
-    const markingConnection = modal?.markingConnection;
-    const markingKey = modal?.markingKey;
-    const removeMarkingAccount = modal?.removeMarkingAccount;
     const worker = modal?.worker;
     const removeWorker = modal?.removeWorker;
-    return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order || markingConnection ? 'md' : 'sm'}>
+    return <Dialog open={Boolean(modal)} onClose={dismiss} fullWidth maxWidth={print || detail || draft ? 'lg' : modal?.order ? 'md' : 'sm'}>
         {statusEdit && <Box component="form" key={statusEdit.row.id} onSubmit={event => {
             event.preventDefault();
             const fields = Object.fromEntries(new FormData(event.currentTarget));
@@ -512,76 +469,6 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 })}>Удалить лист</Button>
             </DialogActions>
         </>}
-        {markingConnection && <>
-            <DismissibleDialogTitle onClose={dismiss}>
-                {markingConnection.connected ? 'Соединение с «Честным ЗНАКом» установлено' : 'Не удалось проверить соединение'}
-            </DismissibleDialogTitle>
-            <DialogContent dividers>
-                <Typography>{markingConnection.account.name} · ИНН {markingConnection.account.inn}</Typography>
-                {markingConnection.log?.length > 0 && <Alert severity="error" sx={{ mt: 2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                    {markingConnection.log.join('\n')}
-                </Alert>}
-                {[
-                    ['Запрос к «Честному ЗНАКу»', markingConnection.request],
-                    ['Ответ «Честного ЗНАКа»', markingConnection.response],
-                ].filter(([, value]) => value).map(([label, value]) => <Box key={label} sx={{ mt: 2 }}>
-                    <Typography component="h3" variant="subtitle2">{label}</Typography>
-                    <Box component="pre" sx={{ m: 0, p: 1.5, bgcolor: 'action.hover', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                        {value}
-                    </Box>
-                </Box>)}
-            </DialogContent>
-            <DialogActions><Button onClick={dismiss}>Закрыть</Button></DialogActions>
-        </>}
-        {markingKey && <>
-            <DismissibleDialogTitle onClose={dismiss}>API-ключ «Честного ЗНАКа»</DismissibleDialogTitle>
-            <DialogContent dividers>
-                <Typography>{markingKey.account.name} · ИНН {markingKey.account.inn}</Typography>
-                <TextField fullWidth multiline maxRows={8} label="API-ключ" value={markingKey.key} sx={{ mt: 2 }}
-                    slotProps={{ input: { readOnly: true, sx: { fontFamily: 'monospace' } } }} />
-            </DialogContent>
-            <DialogActions>
-                <Button onClick={dismiss}>Закрыть</Button>
-                <Button variant="contained" disabled={busy} onClick={() => run(async () => {
-                    try {
-                        await navigator.clipboard.writeText(markingKey.key);
-                    } catch {
-                        throw new Error('Буфер обмена недоступен. Выделите API-ключ и скопируйте вручную.');
-                    }
-                    flash('API-ключ скопирован.');
-                })}>Скопировать ключ</Button>
-            </DialogActions>
-        </>}
-        {removeMarkingAccount && <>
-            <DismissibleDialogTitle onClose={dismiss}>Удалить учётную запись «Честного ЗНАКа»?</DismissibleDialogTitle>
-            <DialogContent>
-                <Typography>{removeMarkingAccount.name} · ИНН {removeMarkingAccount.inn}</Typography>
-            </DialogContent>
-            <DialogActions>
-                <Button onClick={dismiss}>Отмена</Button>
-                <Button color="error" variant="contained" disabled={busy} onClick={() => run(async () => {
-                    await api(`marking-accounts/${removeMarkingAccount.id}`, 'DELETE');
-                    close();
-                    await refresh();
-                    flash('Учётная запись «Честного ЗНАКа» удалена.');
-                })}>Удалить</Button>
-            </DialogActions>
-        </>}
-        {markingAccount && <Box component="form" onSubmit={event => save(event, fields => markingAccount.id
-            ? api('marking-accounts/' + markingAccount.id, 'PUT', fields) : api('marking-accounts', 'POST', fields))}>
-            <DismissibleDialogTitle onClose={dismiss}>{markingAccount.id ? 'Редактировать учётную запись' : 'Добавить организацию или ИП'}</DismissibleDialogTitle>
-            <DialogContent><div className="form">
-                <TextField required name="name" label="Организация или ИП" defaultValue={markingAccount.name} />
-                <TextField required name="inn" label="ИНН" defaultValue={markingAccount.inn}
-                    helperText="10 цифр для организации или 12 цифр для ИП"
-                    slotProps={{ htmlInput: { inputMode: 'numeric', pattern: '(?:[0-9]{10}|[0-9]{12})' } }} />
-                <TextField required={!markingAccount.id} name="api_key" type="password" autoComplete="new-password"
-                    label={markingAccount.id ? 'Новый API-ключ' : 'API-ключ'}
-                    helperText={markingAccount.id ? 'Оставьте поле пустым, чтобы сохранить ключ для текущего ИНН.' : ''} />
-            </div></DialogContent>
-            <DialogActions>
-                <Button type="submit" variant="contained" disabled={busy}>Сохранить</Button></DialogActions>
-        </Box>}
         {draft && <>
             <DismissibleDialogTitle onClose={dismiss}>Сборочный лист · черновик</DismissibleDialogTitle>
             <DialogContent>
@@ -653,12 +540,6 @@ export function WorkspaceDialog({ context: { api, setModal, busy, run, refresh, 
                 <TextField required name="name" label="Название кабинета" defaultValue={modal.account.name} />
                 <TextField required name="client_id" label="Client ID" defaultValue={modal.account.client_id} slotProps={{ input: { readOnly: modal.account.client_id === 'demo' } }} />
                 <TextField name="entity" label="Юридическое лицо" defaultValue={modal.account.entity || ''} />
-                <TextField select name="marking_inn" label="Организация для запросов в «Честный ЗНАК»"
-                    defaultValue={modal.account.marking_inn || ''}>
-                    <MenuItem value="">Автоматически</MenuItem>
-                    {workspace.marking_accounts.map(account =>
-                        <MenuItem key={account.inn} value={account.inn}>{account.name} · {account.inn}</MenuItem>)}
-                </TextField>
                     {modal.account.client_id !== 'demo' && <TextField required={!modal.account.id} name="api_key" type="password"
                         label={modal.account.id ? 'Новый API-ключ' : 'API-ключ'} autoComplete="new-password"
                         helperText={modal.account.id ? 'Оставьте поле пустым, чтобы сохранить текущий ключ.' : ''} />}

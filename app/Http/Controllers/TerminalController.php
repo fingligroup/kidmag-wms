@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Services\Journal;
-use App\Services\Marking;
 use App\Services\Marketplace;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,7 +12,7 @@ use Throwable;
 
 class TerminalController extends Controller
 {
-    public function __construct(private Journal $journal, private Marking $marking) {}
+    public function __construct(private Journal $journal) {}
 
     public function login(Request $request): array
     {
@@ -140,6 +139,8 @@ class TerminalController extends Controller
     private function complete(array $body, object $row, Marketplace $marketplace, int $worker): array
     {
         $products = json_decode($row->products, true, flags: JSON_THROW_ON_ERROR);
+        $account = DB::table('marketplace_accounts')->find($row->account_id);
+        $demo = $account->client_id === 'demo';
         $scans = $body['scans'];
         $expected = [];
         $codes = [];
@@ -156,15 +157,14 @@ class TerminalController extends Controller
             abort_unless($scan['barcode'] === $product['barcode'], 422, 'Товарный штрихкод не совпадает.');
             if (($product['marked'] ?? null) !== false) {
                 $mark = $scan['mark'] ?? '';
-                $code = $this->markForProduct($mark, $product);
+                $code = $this->markForProduct($mark, $product, $demo);
                 abort_if(in_array($code, $codes, true), 422, 'Код маркировки уже отсканирован.');
                 $codes[$index] = $code;
                 $marks[$product['id']][] = $mark;
             }
         }
-        $account = DB::table('marketplace_accounts')->find($row->account_id);
         try {
-            if ($account->client_id !== 'demo') {
+            if (!$demo) {
                 $remote = $marketplace->shipment($account, $row->posting, $worker, $body['id']);
                 $remoteStatus = $remote['result']['status'] ?? $remote['status'] ?? null;
                 if ($remoteStatus === 'cancelled') {
@@ -172,7 +172,6 @@ class TerminalController extends Controller
                 }
                 abort_unless($remoteStatus === 'awaiting_packaging', 409, 'Ozon изменил статус отправления.');
             }
-            $markingMessage = $codes === [] ? null : $this->marking->verify($account, $codes, $this->orderEntity($row, $account));
             $response = $marketplace->ship($account, $row->posting, $products, $body['id'], $worker, $marks);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
             throw $error;
@@ -184,8 +183,7 @@ class TerminalController extends Controller
         return [
             'status' => $response['outcome'] === 'simulated' ? 'simulated' : 'done',
             'outcome' => $response['outcome'],
-            'marks_verified' => $codes !== [] && $account->client_id !== 'demo',
-            'marking_message' => $markingMessage,
+            'marks_sent' => $marks !== [] && $response['outcome'] === 'sent',
         ];
     }
 
@@ -206,30 +204,25 @@ class TerminalController extends Controller
             if ($index < $product['quantity']) {
                 abort_if(($product['marked'] ?? null) === false, 422, 'Для этой единицы код маркировки не требуется.');
                 $account = DB::table('marketplace_accounts')->find($row->account_id);
-                $message = $this->marking->verify($account, [$body['unit'] => $this->markForProduct($body['mark'], $product)],
-                    $this->orderEntity($row, $account));
-                return ['demo' => $account->client_id === 'demo', 'marking_message' => $message];
+                $demo = $account->client_id === 'demo';
+                $this->markForProduct($body['mark'], $product, $demo);
+
+                return ['demo' => $demo, 'marking_message' => $demo ? 'Демонстрационный код принят.' : 'Код отсканирован. Он будет передан в Ozon после сборки.'];
             }
             $index -= $product['quantity'];
         }
         abort(422, 'Единица товара не найдена.');
     }
 
-    private function markForProduct(string $mark, array $product): string
+    private function markForProduct(string $mark, array $product, bool $demo): string
     {
-        $code = Marking::identificationCode($mark);
+        $code = explode("\x1d", $mark, 2)[0];
         abort_unless(preg_match('/\A01([0-9]{14})21[^\x00-\x1f]{1,56}\z/', $code, $parts),
             422, 'Отсканируйте Data Matrix с GTIN товара.');
         $expectedGtin = (string) ($product['gtin'] ?? '');
         abort_if($expectedGtin !== '' && $expectedGtin !== $parts[1], 422, 'GTIN в Data Matrix не совпадает с GTIN товара.');
+        abort_if($demo && !preg_match('/\A01[0-9]{14}21DEMO[0-9]*\z/', $code), 422, 'Для демо-кабинета используйте демонстрационный код.');
         return $code;
-    }
-
-    private function orderEntity(object $row, object $account): ?string
-    {
-        $snapshot = DB::table('picking_lists')->where('id', $row->list_id)->value('snapshot');
-        $order = collect(json_decode($snapshot ?? '[]', true, flags: JSON_THROW_ON_ERROR))->firstWhere('id', $row->id);
-        return filled($order['entity'] ?? null) ? $order['entity'] : $account->entity;
     }
 
     public function label(Request $request, Marketplace $marketplace): array
@@ -253,6 +246,13 @@ class TerminalController extends Controller
                     abort(409, 'Отправление отменено Ozon. Печать заблокирована.');
                 }
                 abort_unless(is_string($status) && $status !== '', 502, 'Ozon не подтвердил статус отправления.');
+                if ($row->status === 'done') {
+                    $substatus = $data['result']['substatus'] ?? $data['substatus'] ?? null;
+                    abort_if($substatus === 'ship_failed', 409, 'Ozon отклонил сборку отправления. Печать заблокирована.');
+                    if ($status === 'awaiting_packaging') {
+                        return ['state' => 'pending'];
+                    }
+                }
             }
             $row = $this->currentRow($body);
             if ($row->status === 'simulated' || $account->client_id === 'demo') {

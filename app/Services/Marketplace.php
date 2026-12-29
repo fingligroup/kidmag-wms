@@ -118,32 +118,38 @@ final class Marketplace
         $data = $this->send($account, OzonOperation::GetExemplars, $postingBody,
             'Получить экземпляры товаров Ozon', $operationId, $actorId)['data'];
         $remote = collect($data['products'] ?? [])->keyBy('product_id');
-        $changed = [];
-        foreach ($marks as $id => $codes) {
-            $exemplars = collect($remote->get($id)['exemplars'] ?? [])->sortBy('exemplar_id')->values()->all();
-            abort_unless(count($exemplars) === count($codes), 409, 'Ozon изменил состав экземпляров отправления.');
+        abort_if(array_diff_key($marks, $remote->all()), 409, 'Ozon изменил состав экземпляров отправления.');
+
+        $products = [];
+        $changed = false;
+        foreach ($remote as $id => $product) {
+            $codes = $marks[$id] ?? null;
+            $exemplars = collect($product['exemplars'] ?? [])->sortBy('exemplar_id')->values();
+            abort_if($codes !== null && $exemplars->count() !== count($codes), 409, 'Ozon изменил состав экземпляров отправления.');
+            $items = [];
             foreach ($exemplars as $index => $exemplar) {
                 abort_unless(($exemplar['exemplar_id'] ?? 0) > 0, 502, 'Ozon не вернул идентификатор экземпляра.');
-                $mark = $this->ozonMark($codes[$index]);
-                $previous = collect($exemplar['marks'] ?? []);
-                if ($previous->contains(fn ($item) => ($item['mark_type'] ?? '') === $mark['mark_type']
-                    && ($item['mark'] ?? '') === $mark['mark'])) {
-                    continue;
-                }
                 $patch = array_intersect_key($exemplar, array_flip([
-                    'exemplar_id', 'gtd', 'is_gtd_absent', 'rnpt', 'is_rnpt_absent', 'weight',
+                    'exemplar_id', 'gtd', 'is_gtd_absent', 'rnpt', 'is_rnpt_absent', 'weight', 'marks',
                 ]));
-                $patch['marks'] = $previous->reject(fn ($item) => ($item['mark_type'] ?? '') === 'mandatory_mark')
-                    ->push($mark)->values()->all();
-                $changed[$id][] = $patch;
+                if ($codes !== null) {
+                    $mark = $this->ozonMark($codes[$index]);
+                    $previous = collect($exemplar['marks'] ?? []);
+                    if (!$previous->contains(fn ($item) => ($item['mark_type'] ?? '') === $mark['mark_type']
+                        && ($item['mark'] ?? '') === $mark['mark'])) {
+                        $patch['marks'] = $previous->reject(fn ($item) => ($item['mark_type'] ?? '') === 'mandatory_mark')
+                            ->push($mark)->values()->all();
+                        $changed = true;
+                    }
+                }
+                $items[] = $patch;
             }
+            $products[] = ['product_id' => $id, 'exemplars' => $items];
         }
-        if ($changed !== []) {
+        if ($changed) {
             $this->send($account, OzonOperation::SetExemplars, $postingBody + [
                 'multi_box_qty' => $data['multi_box_qty'] ?? 0,
-                'products' => collect($changed)->map(fn ($exemplars, $id) => [
-                    'product_id' => $id, 'exemplars' => $exemplars,
-                ])->values()->all(),
+                'products' => $products,
             ], 'Передать маркировку в Ozon', $operationId, $actorId);
         }
         for ($attempt = 0; $attempt < 3; $attempt++) {

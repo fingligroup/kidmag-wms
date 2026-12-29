@@ -4,12 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Services\Catalog;
 use App\Services\Journal;
-use App\Services\Marking;
 use App\Services\Marketplace;
 use App\Services\OrderSync;
-use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
@@ -76,11 +73,9 @@ class WarehouseController extends Controller
                 unset($list->snapshot, $list->deleted_at);
                 return $list;
             }),
-            'marking_accounts' => DB::table('marking_accounts')->orderBy('name')->get(['id', 'inn', 'name']),
             'accounts' => DB::table('marketplace_accounts')->whereNull('deleted_at')->orderBy('id')->get()->map(fn ($account) => [
                 'name' => $account->name, 'client_id' => $account->client_id, 'has_key' => $account->api_key !== null,
                 'id' => $account->id, 'entity' => $account->entity, 'synced_at' => $account->synced_at,
-                'marking_inn' => $account->marking_inn,
                 'sync_error' => $account->sync_error,
             ]),
             'workers' => DB::table('users')->where('role', 'worker')->whereNull('deleted_at')
@@ -164,7 +159,6 @@ class WarehouseController extends Controller
             'client_id' => $demo ? 'required|in:demo' : 'required|string|regex:/^[0-9]+$/|max:32',
             'name' => 'required|string|max:100',
             'entity' => 'nullable|string|max:180',
-            'marking_inn' => 'nullable|string|exists:marking_accounts,inn',
             'api_key' => $existing ? 'nullable|string|max:512' : 'required|string|max:512',
         ]);
         if ($existing && $existing->client_id !== $fields['client_id']) {
@@ -173,36 +167,21 @@ class WarehouseController extends Controller
             abort_unless($request->filled('api_key'), 422, 'Введите ключ для нового Client ID.');
         }
         $patch = ['name' => $fields['name'], 'entity' => $fields['entity'] ?? null, 'client_id' => $fields['client_id']];
-        if (array_key_exists('marking_inn', $fields)) {
-            $patch['marking_inn'] = $fields['marking_inn'];
-        }
         if (!$demo && $request->filled('api_key')) {
             $patch['api_key'] = Crypt::encryptString($fields['api_key']);
             $patch['sync_error'] = null;
         }
         $match = DB::table('marketplace_accounts')->where('client_id', $fields['client_id'])->first();
-        $restorePreviousMarking = false;
         if ($match && $match->id != $id) {
             abort_if($id || !$match->deleted_at, 409, 'Этот Client ID уже существует.');
             $id = $match->id;
             $patch['deleted_at'] = null;
-            $restorePreviousMarking = !array_key_exists('marking_inn', $patch);
-            $patch += ['marking_inn' => $match->marking_inn];
         }
-        DB::transaction(function () use ($id, $patch, $restorePreviousMarking) {
-            if (isset($patch['marking_inn'])) {
-                $organization = DB::table('marking_accounts')->where('inn', $patch['marking_inn'])->lockForUpdate()->first(['id']);
-                if (!$organization) {
-                    abort_unless($restorePreviousMarking, 422, 'Учётная запись маркировки не найдена.');
-                    $patch['marking_inn'] = null;
-                }
-            }
-            if ($id) {
-                DB::table('marketplace_accounts')->where('id', $id)->update($patch);
-            } else {
-                DB::table('marketplace_accounts')->insert($patch);
-            }
-        });
+        if ($id) {
+            DB::table('marketplace_accounts')->where('id', $id)->update($patch);
+        } else {
+            DB::table('marketplace_accounts')->insert($patch);
+        }
         return ['saved' => true];
     }
 
@@ -215,83 +194,6 @@ class WarehouseController extends Controller
             'deleted_at' => now(), 'api_key' => null, 'sync_error' => null,
         ]);
         return ['saved' => true];
-    }
-
-    public function markingAccount(Request $request, ?int $id = null): array
-    {
-        $this->manager($request);
-        $accounts = DB::table('marking_accounts');
-        $existing = $id ? (clone $accounts)->find($id, ['inn']) : null;
-        abort_if($id && !$existing, 404, 'Учётная запись маркировки не найдена.');
-        $uniqueInn = Rule::unique('marking_accounts', 'inn');
-        if ($id) {
-            $uniqueInn->ignore($id);
-        }
-        $fields = $request->validate([
-            'inn' => ['bail', 'required', 'string', 'regex:/\A(?:[0-9]{10}|[0-9]{12})\z/', $uniqueInn],
-            'name' => 'required|string|max:180',
-            'api_key' => $id ? 'nullable|string|max:8192' : 'required|string|max:8192',
-        ], [
-            'inn.regex' => 'Введите 10 цифр для организации или 12 цифр для ИП.',
-            'inn.unique' => 'Учётная запись с таким ИНН уже добавлена.',
-            'api_key.required' => 'Введите API-ключ.',
-        ]);
-        if ($existing && $existing->inn !== $fields['inn']) {
-            abort_unless($request->filled('api_key'), 422, 'Введите API-ключ для нового ИНН.');
-        }
-        $patch = ['inn' => $fields['inn'], 'name' => $fields['name']];
-        if ($request->filled('api_key')) {
-            $patch['api_key'] = Crypt::encryptString($fields['api_key']);
-        }
-        if ($id) {
-            $accounts->where('id', $id)->update($patch);
-        } else {
-            $accounts->insert($patch);
-        }
-        return ['saved' => true];
-    }
-
-    public function markingAccountKey(Request $request, int $id): JsonResponse
-    {
-        $this->manager($request);
-        $account = DB::table('marking_accounts')->find($id, ['api_key']);
-        abort_unless($account, 404, 'Учётная запись маркировки не найдена.');
-
-        try {
-            $key = Crypt::decryptString($account->api_key);
-        } catch (DecryptException) {
-            abort(422, 'Не удалось прочитать сохранённый API-ключ. Замените его в настройках организации.');
-        }
-
-        return response()->json(['api_key' => $key])->header('Cache-Control', 'no-store');
-    }
-
-    public function deleteMarkingAccount(Request $request, int $id): array
-    {
-        $this->manager($request);
-
-        return DB::transaction(function () use ($id) {
-            $accounts = DB::table('marking_accounts');
-            $account = (clone $accounts)->lockForUpdate()->find($id, ['inn']);
-            if (!$account) {
-                return ['deleted' => true];
-            }
-
-            $linked = DB::table('marketplace_accounts')->where('marking_inn', $account->inn)->whereNull('deleted_at')->exists();
-            abort_if($linked, 409, 'Сначала смените или снимите привязку к этой организации в настройках кабинета Ozon.');
-            $accounts->where('id', $id)->delete();
-
-            return ['deleted' => true];
-        });
-    }
-
-    public function checkMarkingConnection(Request $request, Marking $marking, int $id): JsonResponse
-    {
-        $this->manager($request);
-        $account = DB::table('marking_accounts')->find($id, ['inn', 'api_key']);
-        abort_unless($account, 404, 'Учётная запись маркировки не найдена.');
-
-        return response()->json($marking->checkConnection($account))->header('Cache-Control', 'no-store');
     }
 
     public function worker(Request $request, ?int $id = null): array

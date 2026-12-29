@@ -4,9 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -48,112 +46,6 @@ class ListDeletionAndMarkingTest extends TestCase
         $this->deleteJson('/wms/lists/'.$number)->assertConflict();
         $this->assertDatabaseHas('picking_lists', ['id' => $number, 'deleted_at' => null]);
         $this->assertDatabaseHas('shipments', ['id' => 2, 'list_id' => $number, 'status' => 'assigned']);
-    }
-
-    public function test_marking_keys_are_independent_encrypted_and_omitted_from_responses(): void
-    {
-        $first = ['inn' => '0123456789', 'name' => 'ООО Первое', 'api_key' => 'first-secret'];
-        $second = ['inn' => '1123456789', 'name' => 'ООО Второе', 'api_key' => 'second-secret'];
-        $this->postJson('/wms/marking-accounts', $first)->assertOk();
-        $this->postJson('/wms/marking-accounts', $second)->assertOk();
-        $this->postJson('/wms/marking-accounts', $first)->assertUnprocessable();
-        $firstAccount = DB::table('marking_accounts')->where('inn', $first['inn']);
-        $this->assertSame('first-secret', Crypt::decryptString($firstAccount->value('api_key')));
-        $url = '/wms/marking-accounts/'.$firstAccount->value('id');
-        $this->putJson($url, ['inn' => $first['inn'], 'name' => 'Новое название'])->assertOk();
-        $this->assertSame('first-secret', Crypt::decryptString($firstAccount->value('api_key')));
-        $this->putJson($url, array_replace($first, ['api_key' => 'new-secret']))->assertOk();
-        $this->assertSame('new-secret', Crypt::decryptString($firstAccount->value('api_key')));
-        $this->getJson('/wms/workspace')->assertJsonCount(2, 'marking_accounts')
-            ->assertJsonMissingPath('marking_accounts.0.api_key')->assertDontSee('new-secret')->assertDontSee('second-secret');
-    }
-
-    public function test_manager_can_reveal_and_delete_a_marking_account_after_unlinking_ozon(): void
-    {
-        $inn = '012345678901';
-        $key = 'marking-account-test-key';
-        $manager = auth()->user();
-        $this->postJson('/wms/marking-accounts', ['inn' => $inn, 'name' => 'ИП Тест', 'api_key' => $key])->assertOk();
-        $id = DB::table('marking_accounts')->where('inn', $inn)->value('id');
-        $url = "/wms/marking-accounts/{$id}";
-
-        $result = $this->getJson($url.'/key')->assertOk()->assertExactJson(['api_key' => $key]);
-        $this->assertStringContainsString('no-store', $result->headers->get('Cache-Control'));
-        $this->actingAs(User::factory()->create(['role' => 'worker']));
-        $this->getJson($url.'/key')->assertForbidden()->assertDontSee($key);
-        $this->deleteJson($url)->assertForbidden();
-        $this->actingAs($manager);
-
-        $ozon = DB::table('marketplace_accounts')->where('client_id', 'demo')->first();
-        $fields = ['name' => $ozon->name, 'client_id' => $ozon->client_id, 'entity' => $ozon->entity];
-        $this->putJson('/wms/accounts/'.$ozon->id, $fields + ['marking_inn' => $inn])->assertOk();
-        $this->deleteJson($url)->assertConflict();
-        $this->assertDatabaseHas('marking_accounts', ['id' => $id]);
-        $this->putJson('/wms/accounts/'.$ozon->id, $fields + ['marking_inn' => null])->assertOk();
-
-        $this->deleteJson($url)->assertOk();
-        $this->deleteJson($url)->assertOk();
-        $this->getJson($url.'/key')->assertNotFound();
-        $this->assertDatabaseMissing('marking_accounts', ['id' => $id]);
-    }
-
-    public function test_marking_connection_checks_the_saved_token_for_the_selected_inn(): void
-    {
-        $inn = '012345678901';
-        $token = 'saved-test-token';
-        $id = DB::table('marking_accounts')->insertGetId([
-            'inn' => $inn, 'name' => 'ИП Тест', 'api_key' => Crypt::encryptString($token),
-        ]);
-        $endpoint = config('wms.true_api_url').'/participants?inns='.$inn;
-        Http::preventStrayRequests();
-        Http::fake([$endpoint => Http::sequence()
-            ->push(['inn' => $inn, 'statusInn' => 'REGISTERED'])
-            ->push(['inn' => $inn, 'is_registered' => true])
-            ->push(['error_message' => 'Отклонён токен '.$token, 'requestId' => 'test-123'], 401)
-            ->push('<h1>Bad Gateway</h1>', 502, ['Content-Type' => 'text/html'])
-            ->pushFailedConnection('cURL error 28: Operation timed out')]);
-
-        $url = "/wms/marking-accounts/{$id}/check-connection";
-        $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', true);
-        $this->assertStringContainsString('GET '.$endpoint, $result->json('request'));
-        $this->assertStringContainsString("Authorization: Bearer {$token}\n", $result->json('request'));
-        $this->assertStringContainsString('no-store', $result->headers->get('Cache-Control'));
-        $this->assertStringContainsString('HTTP 200', $result->json('response'));
-        $this->assertStringContainsString('"statusInn":"REGISTERED"', $result->json('response'));
-        $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('log.0', 'True API вернул только общедоступные сведения. Проверьте токен и ИНН организации.');
-        $result = $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('log.0', 'Отклонён токен [скрыто]');
-        $this->assertStringContainsString("Authorization: Bearer {$token}\n", $result->json('request'));
-        $this->assertStringContainsString('HTTP 401', $result->json('response'));
-        $this->assertStringContainsString('"requestId":"test-123"', $result->json('response'));
-        $this->assertStringContainsString('[скрыто]', $result->json('response'));
-        $this->assertStringNotContainsString($token, $result->json('response'));
-        $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonPath('response', "HTTP 502\nContent-Type: text/html\n\n<h1>Bad Gateway</h1>");
-        $this->postJson($url)->assertOk()->assertJsonPath('connected', false)
-            ->assertJsonMissingPath('response')->assertJsonPath('log.1', 'cURL error 28: Operation timed out');
-
-        Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->url() === $endpoint
-            && $request->hasHeader('Authorization', 'Bearer '.$token));
-        $this->actingAs(User::factory()->create(['role' => 'worker']))->postJson($url)->assertForbidden()->assertDontSee($token);
-    }
-
-    public function test_marking_settings_save_twelve_digit_inn_as_a_string(): void
-    {
-        $account = ['inn' => '012345678901', 'name' => 'ИП Тест', 'api_key' => 'test-key'];
-        foreach (['01234567890', '0123456789012', '01234567890A'] as $invalid) {
-            $this->postJson('/wms/marking-accounts', array_replace($account, ['inn' => $invalid]))
-                ->assertUnprocessable()->assertJsonValidationErrors('inn');
-        }
-
-        $this->postJson('/wms/marking-accounts', $account)->assertOk();
-        $this->postJson('/wms/marking-accounts', $account)->assertUnprocessable()->assertJsonValidationErrors('inn');
-        $this->assertSame($account['inn'], DB::table('marking_accounts')->value('inn'));
-        $url = '/wms/marking-accounts/'.DB::table('marking_accounts')->value('id');
-        $this->putJson($url, ['inn' => $account['inn'], 'name' => 'ИП Обновлён'])->assertOk();
-        $this->getJson('/wms/workspace')->assertJsonPath('marking_accounts.0.inn', $account['inn'])
-            ->assertJsonPath('marking_accounts.0.name', 'ИП Обновлён');
     }
 
     public function test_terminal_receives_product_card_details_from_the_issued_sheet(): void
